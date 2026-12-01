@@ -72,7 +72,7 @@
     return panel;
   }
 
-  async function boot() {
+  async function boot(trialTarget) {
     try {
       const me = await api('GET', '/api/me');
       if (trialToken() !== null) return;
@@ -85,7 +85,7 @@
       if (!me.guidedTrial) { trialFeedbackPrompted = false; $('#trial-feedback-status').textContent = ''; }
       trialRole = me.guidedTrial ? me.role : null;
       if (me.guidedTrial) renderTrialRoles(me.role);
-      try { await render(me); }
+      try { await render(me, false, me.guidedTrial ? trialTarget : undefined); }
       catch (e) { $('#view').replaceChildren(el('p', { class: 'notice error', role: 'alert' }, e.message)); }
       if (me.guidedTrial) await loadTrialProgress();
     } catch (e) {
@@ -98,10 +98,10 @@
     }
   }
 
-  async function switchTrialRole(role) {
-    await api('POST', '/trial/role', { role });
-    await boot();
-    $('#trial-role-buttons [aria-pressed="true"]')?.focus();
+  async function switchTrialRole(role, target) {
+    if (role !== trialRole) await api('POST', '/trial/role', { role });
+    await boot(target);
+    if (!target) $('#trial-role-buttons [aria-pressed="true"]')?.focus();
   }
 
   let trialProgressRequest = 0;
@@ -120,11 +120,13 @@
     const box = $('#trial-next');
     if (!next) box.replaceChildren(el('p', {}, el('strong', {}, 'Walkthrough complete. '),
       'You followed the case from HR request to accepted documents. Feel free to keep exploring.'));
-    else if (next.role === trialRole) box.replaceChildren(el('p', {}, el('strong', {}, 'Your next step: '), next.title + '.'));
     else {
       const feedback = $('#trial-role-error');
-      box.replaceChildren(el('p', {}, el('strong', {}, 'Next step for ' + roleLabels[next.role] + ': '), next.title + '.'),
-        taskButton('Switch to ' + roleLabels[next.role], () => switchTrialRole(next.role), feedback, { class: 'button-primary' }));
+      const current = next.role === trialRole;
+      const target = { step: next.id, matterId: progress.matterId };
+      const label = current ? trialActionLabels[next.id] : 'Switch to ' + roleLabels[next.role];
+      box.replaceChildren(el('p', {}, el('strong', {}, current ? 'Your next step: ' : 'Next step for ' + roleLabels[next.role] + ': '), next.title + '.'),
+        taskButton(label, () => switchTrialRole(next.role, target), feedback, { class: 'button-primary' }));
     }
     $('#trial-expiry').textContent = 'Trial ends ' + new Date(progress.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.';
     const stuck = $('#trial-stuck');
@@ -201,6 +203,14 @@
       } }, roleLabels[role]));
     $('#trial-role-buttons').replaceChildren(...buttons);
   }
+
+  const trialActionLabels = {
+    hr_request: 'Open case request form', hr_revise: 'Open returned request', hr_progress: 'View case progress',
+    attorney_accept: 'Open HR request', attorney_invite: 'Open employee invitation',
+    attorney_documents: 'Open document request form', attorney_review: 'Review submitted document',
+    employee_accept: 'Find case invitation', employee_consent: 'Open case consent',
+    employee_questionnaire: 'Open questionnaire', employee_documents: 'Open document requests',
+  };
 
   const startTrial = $('#trial-start');
   function showTrialLink() {
@@ -280,13 +290,16 @@
     box.replaceChildren(el('h3', {}, 'Trial activity'),
       el('p', { class: 'muted' }, 'Activity resets when the demo restarts. Links stay valid until they expire.'),
       ...(rows.length ? rows.map(row => {
-        const status = row.active ? 'In progress' : row.openedAt ? 'Ended' : Date.parse(row.expiresAt) <= Date.now() ? 'Expired' : 'Not opened';
+        const completed = row.total > 0 && row.done === row.total;
+        const expired = Date.parse(row.expiresAt) <= Date.now();
+        const status = completed ? 'Completed' : row.openedAt ? 'In progress' : 'Not started';
+        const session = row.active ? 'Session active' : row.openedAt ? 'Session ended' : '';
         const card = el('article', { class: 'trial-activity-row' },
           el('div', { class: 'enterprise-request-heading' }, el('h4', {}, row.note || 'Link ' + row.id),
-            el('span', { class: 'status-pill', 'data-status': row.active ? 'in_review' : 'idle' }, status)),
+            el('span', { class: 'status-pill', 'data-status': completed ? 'closed' : row.openedAt ? 'in_review' : 'idle' }, status)),
           el('p', {}, row.total ? `${row.done} of ${row.total} steps done` : 'No steps yet',
             row.resets ? ` · started over ${row.resets} ${row.resets === 1 ? 'time' : 'times'}` : ''),
-          el('p', { class: 'muted' }, [row.createdAt && 'Created ' + when(row.createdAt), row.lastActiveAt && 'Last active ' + when(row.lastActiveAt),
+          el('p', { class: 'muted' }, [session, expired && 'Link expired', row.createdAt && 'Created ' + when(row.createdAt), row.lastActiveAt && 'Last active ' + when(row.lastActiveAt),
             'Link expires ' + when(row.expiresAt)].filter(Boolean).join(' · ')));
         if (row.feedback) card.append(el('blockquote', { class: 'trial-activity-feedback' },
           el('strong', {}, `Ease ${row.feedback.ease} of 5`),
@@ -334,14 +347,18 @@
     const feedback = el('p', { role: 'status' });
     return el('div', {}, input, taskButton('Upload file', async () => {
       if (!input.files[0]) throw new Error('Choose a file to upload.');
-      const fd = new FormData();
-      fd.append('file', input.files[0]);
-      await api('POST', base + '/materials', fd, true);
       const uploaded = input.files[0].name;
+      await uploadMaterial(base, input.files[0]);
       input.value = '';
       await after();
       feedback.textContent = uploaded + ' uploaded.';
     }, feedback, { class: 'button-primary' }), feedback);
+  }
+
+  function uploadMaterial(base, file) {
+    const form = new FormData();
+    form.append('file', file);
+    return api('POST', base + '/materials', form, true);
   }
 
   async function renderPlaybookChecklist(panel, base) {
@@ -889,12 +906,13 @@
     return el('div', {}, state, form, draftButton, submitButton, feedback);
   }
 
-  function documentRequestsPanel(base, lawyer, files) {
+  function documentRequestsPanel(base, lawyer, files, onFilesChanged) {
     const panel = el('section', { class: 'intake-section', id: 'document-requests', tabindex: '-1' });
     const endpoint = base + '/document-requests';
     const feedback = el('p', { role: 'status' });
     const list = el('div', { class: 'document-requests-list' });
     const chosen = new Map();
+    const pendingUploads = new Map();
     const refresh = taskButton('Refresh document requests', async () => {
       if (await load()) feedback.textContent = 'Document requests refreshed.';
     }, feedback);
@@ -924,6 +942,7 @@
         item.instructions ? el('p', {}, item.instructions) : '',
         item.feedback ? el('p', { class: 'notice' }, 'Attorney feedback · ' + item.feedback) : '');
       const submitted = item.materialIds.map(id => files.find(file => file.id === id)).filter(Boolean);
+      if (submitted.length && state === 'returned') card.append(el('p', { class: 'muted' }, 'Previously submitted files'));
       if (submitted.length) card.append(el('ul', {}, submitted.map(file =>
         el('li', {}, file.filename, ' ', taskButton('Download', async () => {
           const { url } = await api('POST', base + '/materials/' + file.id + '/download-url');
@@ -943,8 +962,64 @@
         else if (needsFile) card.append(review('canceled', 'Cancel request'));
       }
       if (!lawyer && needsFile && !closed) {
-        card.append(el('p', {}, 'If needed, ', el('a', { href: '#supporting-files' }, 'upload files in Supporting files'),
-          '. Then select the files here and submit them to your attorney.'));
+        const saved = pendingUploads.get(item.id);
+        const pending = saved?.revision === item.revision ? saved : { revision: item.revision, queue: [], uploaded: [] };
+        pendingUploads.set(item.id, pending);
+        const picker = el('input', { type: 'file', multiple: '', 'aria-label': 'Files for ' + item.title, onchange: () => {
+          pending.queue = Array.from(picker.files);
+          showPending();
+        } });
+        const pendingStatus = el('p', { class: 'muted', role: 'status' });
+        function showPending() {
+          pendingStatus.textContent = [
+            pending.queue.length && 'Selected: ' + pending.queue.map(file => file.name).join(', '),
+            pending.uploaded.length && 'Uploaded, awaiting submission: ' + pending.uploaded.map(file => file.filename).join(', '),
+          ].filter(Boolean).join('. ');
+          clearSelection.hidden = !pending.uploaded.length && !pending.queue.length;
+        }
+        const clearSelection = el('button', { type: 'button', onclick: () => {
+          pending.queue = [];
+          pending.uploaded = [];
+          picker.value = '';
+          rowFeedback.textContent = 'Selection cleared. Uploaded files remain in Supporting files.';
+          showPending();
+        } }, 'Clear selection');
+        showPending();
+        const finish = async (materialIds) => {
+          try {
+            await api('PUT', endpoint + '/' + item.id + '/submit', { materialIds, revision: item.revision });
+          } catch (error) {
+            if (error.status === 409 && await load()) feedback.textContent = error.message;
+            throw error;
+          }
+          chosen.delete(item.id);
+          pendingUploads.delete(item.id);
+          if (await load()) feedback.textContent = 'Files sent to your attorney.';
+        };
+        const upload = taskButton(state === 'returned' ? 'Upload replacement and submit' : 'Upload and submit', async () => {
+          if (!pending.queue.length && !pending.uploaded.length) {
+            picker.focus();
+            throw new Error('Choose at least one file.');
+          }
+          controls.disabled = refresh.disabled = true;
+          try {
+            while (pending.queue.length) {
+              const file = await uploadMaterial(base, pending.queue[0]);
+              pending.queue.shift();
+              pending.uploaded.push(file);
+              files = [...files, file];
+              onFilesChanged(files);
+              showPending();
+            }
+            picker.value = '';
+            await finish(pending.uploaded.map(file => file.id));
+          } finally {
+            controls.disabled = refresh.disabled = false;
+          }
+        }, rowFeedback, { class: 'button-primary' });
+        const controls = el('fieldset', {}, el('legend', {}, state === 'returned' ? 'Replacement files' : 'Files to send'),
+          picker, pendingStatus, upload, clearSelection);
+        card.append(controls);
         if (files.length) {
           const selected = chosen.get(item.id) ?? new Set();
           chosen.set(item.id, selected);
@@ -954,15 +1029,15 @@
               else selected.delete(file.id);
             } });
             input.checked = selected.has(file.id);
-            return el('label', {}, input, ' ', file.filename);
+            return el('label', {}, input, ' ', file.filename,
+              item.materialIds.includes(file.id) ? ' (previously submitted)' : '');
           });
-          card.append(el('fieldset', {}, el('legend', {}, 'Files for ' + item.title), checks),
+          card.append(el('details', {}, el('summary', {}, 'Use files already uploaded'),
+            el('fieldset', {}, el('legend', {}, 'Existing files for ' + item.title), checks),
             taskButton('Submit selected files', async () => {
               if (!selected.size) throw new Error('Select at least one file to submit.');
-              await api('PUT', endpoint + '/' + item.id + '/submit', { materialIds: [...selected], revision: item.revision });
-              chosen.delete(item.id);
-              if (await load()) feedback.textContent = 'Files sent to your attorney.';
-            }, rowFeedback, { class: 'button-primary' }));
+              await finish([...selected]);
+            }, rowFeedback)));
         }
       }
       card.append(rowFeedback);
@@ -980,10 +1055,14 @@
         if (await load()) feedback.textContent = 'Document request sent to the employee.';
       }, feedback, { class: 'button-primary' }));
     panel.append(sendForm);
-    return { panel, load, updateFiles: next => { files = next; return load(); } };
+    return { panel, load, openRequestForm: () => {
+      if (sendForm.hidden) return;
+      sendForm.open = true;
+      title.focus();
+    }, updateFiles: next => { files = next; return load(); } };
   }
 
-  async function openIntake(me, row) {
+  async function openIntake(me, row, trialTarget) {
     const base = '/api/draft-matters/' + row.id + '/intake';
     const panel = el('section', { class: 'card' });
     $('#view').replaceChildren(panel);
@@ -1005,7 +1084,8 @@
       const files = await api('GET', base + '/materials');
       const isEmployee = me.role === 'employee';
       const documents = el('div', {}, materialsTable(files, false, base));
-      const requests = documentRequestsPanel(base, !isEmployee, files);
+      const showFiles = updated => documents.replaceChildren(materialsTable(updated, false, base));
+      const requests = documentRequestsPanel(base, !isEmployee, files, showFiles);
       panel.append(requests.panel, el('section', { class: 'intake-section', id: 'case-questionnaire', tabindex: '-1' },
         el('h2', {}, isEmployee ? 'Questionnaire' : 'Employee questionnaire'),
         isEmployee ? questionnaireEditor(q, base) : questionnaireView(q)),
@@ -1013,12 +1093,14 @@
           isEmployee ? el('p', { class: 'muted' }, 'Upload any files your attorney asked for.') : '', documents,
           isEmployee ? uploadForm(async () => {
             const updated = await api('GET', base + '/materials');
-            documents.replaceChildren(materialsTable(updated, false, base));
+            showFiles(updated);
             await requests.updateFiles(updated);
           }, base) : ''));
       await requests.load();
       const target = { complete_questionnaire: '#case-questionnaire', submit_documents: '#document-requests' }[row.task];
       if (isEmployee && target) panel.querySelector(target).focus();
+      if (trialTarget === 'attorney_documents') requests.openRequestForm();
+      if (trialTarget === 'attorney_review') requests.panel.focus();
       if (me.role === 'lawyer') {
         const checklist = el('section', { id: 'playbook-tools', tabindex: '-1' });
         panel.append(checklist, petitionPanel(base), caseToolsPanel(base, () => renderPlaybookChecklist(checklist, base)));
@@ -1036,7 +1118,7 @@
     closed: ['Open case', () => 'This case is closed.'],
   };
 
-  async function showInvitations(me, container) {
+  async function showInvitations(me, container, trialTarget) {
     const list = el('div', { class: 'case-list' });
     const feedback = el('p', { role: 'status' });
     const taskOrder = Object.keys(employeeTasks);
@@ -1047,7 +1129,7 @@
         const pending = row.task !== 'questionnaire_submitted' && row.task !== 'closed';
         const [button, message] = employeeTasks[row.task];
         const rowFeedback = el('p', { role: 'status' });
-        return el('article', { class: 'enterprise-request' }, el('h3', {}, row.label),
+        return el('article', { class: 'enterprise-request', 'data-case-id': row.id }, el('h3', {}, row.label),
           el('p', { class: pending ? 'notice' : 'muted' }, message(row.pendingDocuments)),
           taskButton(button, async () => {
             if (!row.accepted) await api('POST', '/api/matter-invitations/' + row.id + '/accept');
@@ -1062,6 +1144,12 @@
     }, feedback);
     container.append(refresh, feedback, list);
     try { await update(); } catch (error) { feedback.textContent = error.message; }
+    if (trialTarget) {
+      const card = Array.from(list.children).find(item => item.dataset.caseId === trialTarget.matterId);
+      const button = card?.querySelector('button');
+      if (trialTarget.step === 'employee_accept') button?.focus();
+      else button?.click();
+    }
   }
 
   const enterpriseStages = {
@@ -1079,7 +1167,7 @@
     closed: ['Closed', ''],
   };
 
-  async function renderEnterprise(me) {
+  async function renderEnterprise(me, trialTarget) {
     const view = $('#view');
     const panel = el('section', { class: 'card', id: 'new-enterprise-request', hidden: '' });
     const requests = el('section', { class: 'card' }, el('h2', {}, 'Case progress'));
@@ -1117,10 +1205,11 @@
       rows.sort((a, b) => Number(b.next === 'HR') - Number(a.next === 'HR'));
       list.replaceChildren(...(rows.length ? rows.map(row => {
         const [stage, task] = enterpriseStages[row.stage];
-        const body = el('article', { class: 'enterprise-request' },
+        const body = el('article', { class: 'enterprise-request', 'data-case-id': row.id, tabindex: '-1' },
           el('div', { class: 'enterprise-request-heading' }, el('h3', {}, row.reference),
             el('span', { class: 'status-pill', 'data-status': row.stage }, stage)),
           el('p', { class: 'muted' }, row.email),
+          row.documentsAccepted ? el('p', { class: 'notice' }, 'Requested documents accepted by the law firm.') : '',
           row.next ? el('p', {}, el('strong', {}, row.next === 'HR' ? 'Your next step. ' : row.next + ' next. '), task) : '',
           row.note ? el('p', { class: 'notice' }, el('strong', {}, 'Message from the law firm'), el('br'), row.note) : '',
           row.updatedAt ? el('small', { class: 'muted' }, 'Updated ' + new Date(row.updatedAt).toLocaleString()) : '');
@@ -1152,9 +1241,15 @@
     } }, 'Refresh progress');
     requests.append(refresh, list);
     await update();
+    if (trialTarget?.step === 'hr_request') edit();
+    if (trialTarget?.matterId) {
+      const card = Array.from(list.children).find(item => item.dataset.caseId === trialTarget.matterId);
+      if (trialTarget.step === 'hr_revise') card?.querySelector('button')?.click();
+      if (trialTarget.step === 'hr_progress') card?.focus();
+    }
   }
 
-  async function openDraftRegister(me, matterId) {
+  async function openDraftRegister(me, matterId, trialTarget) {
     const panel = el('section', { class: 'card' });
     const error = el('p', { role: 'alert' });
     $('#view').replaceChildren(el('header', { class: 'workspace-heading' }, el('h1', {}, 'Attorney workspace'),
@@ -1162,6 +1257,9 @@
     panel.append(el('h2', {}, 'Cases and requests'), error);
     try {
       const rows = await api('GET', '/api/draft-matters');
+      const targetRow = rows.find(row => row.id === matterId);
+      if (targetRow && ['attorney_documents', 'attorney_review'].includes(trialTarget))
+        return openIntake(me, targetRow, trialTarget);
       rows.sort((a, b) => Number(b.request?.decision === 'pending') - Number(a.request?.decision === 'pending'));
       const queue = el('p', { class: 'muted' });
       function showQueue() {
@@ -1171,7 +1269,7 @@
       }
       panel.append(queue);
       const select = el('select', { 'aria-label': 'Draft matter' });
-      const status = el('select', { 'aria-label': 'Case status' }, STATUSES.map(s => el('option', { value: s }, caseStatusLabels[s])));
+      const status = el('select', { 'aria-label': 'Manual case status' }, STATUSES.map(s => el('option', { value: s }, caseStatusLabels[s])));
       const saveStatus = el('button', {}, 'Save status');
       const edit = el('form', { onsubmit: async ev => {
         ev.preventDefault();
@@ -1179,10 +1277,12 @@
         if (!row || saveStatus.hidden) return;
         try {
           const saved = await api('PUT', '/api/draft-matters/' + row.id + '/status', { status: status.value });
-          row.status = saved.status;
+          Object.assign(row, saved);
+          showSelected();
           error.textContent = 'Status saved for ' + row.label + '.';
         } catch (e) { error.textContent = e.message; }
-      } }, el('label', {}, 'Select a case', select), status, saveStatus);
+      } }, el('label', {}, 'Select a case', select), el('details', {},
+        el('summary', {}, 'Manual case status'), status, saveStatus));
       const optionLabel = row => row.label + (row.request?.decision === 'pending' ? ' · Request to review' : '');
       function addOption(row) { select.append(el('option', { value: row.id }, optionLabel(row))); }
       function showSelected() {
@@ -1191,9 +1291,12 @@
         const row = rows.find(r => r.id === select.value);
         edit.hidden = !row;
         const active = row && (!row.request || row.request.decision === 'accepted');
-        status.hidden = saveStatus.hidden = !active;
+        status.hidden = saveStatus.hidden = status.closest('details').hidden = !active;
         if (!row) return;
         if (active) status.value = row.status;
+        if (row.progress) actions.append(el('p', { class: 'notice' },
+          'Current progress: ' + enterpriseStages[row.progress.stage][0] +
+          (row.progress.documentsAccepted ? '. Requested documents accepted.' : '')));
         if (row.request) {
           actions.append(el('h3', {}, 'Enterprise request'), el('p', {}, row.request.email), el('p', {}, row.request.summary));
           if (row.request.decision === 'returned') {
@@ -1236,7 +1339,8 @@
             send.disabled = true;
             try {
               const { invitation } = await api('POST', '/api/draft-matters/' + row.id + '/invite', { employeeId: invitee.value });
-              row.invitation = invitation;
+                row.invitation = invitation;
+                if (row.request) row.progress = { stage: 'invitation_sent' };
               showSelected();
             } catch (e) { error.textContent = e.message; }
             finally { send.disabled = false; }
@@ -1263,6 +1367,8 @@
         finally { create.disabled = false; }
       } }, el('label', {}, 'Internal case reference', ref), create);
       panel.append(edit, actions, el('details', {}, el('summary', {}, 'Start a case without an HR request'), createForm));
+      if (trialTarget === 'attorney_accept') actions.querySelector('button')?.focus();
+      if (trialTarget === 'attorney_invite') actions.querySelector('select')?.focus();
       if (me.workspaces?.length) $('#view').append(el('nav', { class: 'card', 'aria-label': 'Other case workspaces' },
         el('h3', {}, 'Other case workspaces'), el('ul', {}, me.workspaces.map(w => el('li', {}, el('a', { href: w.origin, rel: 'noreferrer' }, w.label))))));
     } catch (e) { error.textContent = e.message; }
@@ -1276,16 +1382,17 @@
         el('a', { href: '#' + id }, text)));
   }
 
-  async function render(me, originalCase = false) {
+  async function render(me, originalCase = false, trialTarget) {
     const view = $('#view'); view.innerHTML = '';
-    if (me.role === 'enterprise' && me.draftRegister) return renderEnterprise(me);
-    if (me.role === 'lawyer' && me.draftRegister && !originalCase) return openDraftRegister(me);
+    if (me.role === 'enterprise' && me.draftRegister) return renderEnterprise(me, trialTarget);
+    if (me.role === 'lawyer' && me.draftRegister && !originalCase)
+      return openDraftRegister(me, trialTarget?.matterId, trialTarget?.step);
     if (me.role === 'employee' && me.draftRegister && !originalCase) {
       const invitations = el('section', { class: 'card' });
       const header = el('header', { class: 'workspace-heading' }, el('h1', {}, 'My cases'));
       if (me.originalCaseAccess !== false) header.append(el('button', { type: 'button', onclick: () => render(me, true) }, 'Open original case'));
       view.append(header, invitations);
-      await showInvitations(me, invitations);
+      await showInvitations(me, invitations, trialTarget);
       return;
     }
     const c = await api('GET', '/api/case');

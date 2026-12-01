@@ -35,7 +35,7 @@ test('enterprise sends requests, revises a return, and tracks two cases without 
     const row = rows.find((entry: { id: string }) => entry.id === id);
     assert.equal(row.stage, stage);
     assert.equal(row.next, next);
-    assert.ok(Object.keys(row).every(key => ['id', 'reference', 'email', 'summary', 'decision', 'note', 'stage', 'next', 'updatedAt'].includes(key)));
+    assert.ok(Object.keys(row).every(key => ['id', 'reference', 'email', 'summary', 'decision', 'note', 'stage', 'next', 'updatedAt', 'documentsAccepted'].includes(key)));
   };
   const employeeTask = async (task: string, accepted = true, pendingDocuments?: number) => {
     const inbox = (await employee.get('/api/matter-invitations').expect(200)).body;
@@ -103,6 +103,12 @@ test('enterprise sends requests, revises a return, and tracks two cases without 
     .send({ materialIds: [material], revision: returned.revision }).expect(200)).body;
   await lawyer.put(documents + '/' + item.id + '/review').send({ decision: 'accepted', revision: resent.revision }).expect(200);
   await progress(a, 'in_review', 'Law firm');
+  const hrRow = (await enterprise.get(endpoint).expect(200)).body.find((row: { id: string }) => row.id === a);
+  const attorneyRow = (await lawyer.get('/api/draft-matters').expect(200)).body.find((row: { id: string }) => row.id === a);
+  assert.equal(hrRow.documentsAccepted, true);
+  assert.deepEqual(attorneyRow.progress, {
+    stage: hrRow.stage, next: hrRow.next, updatedAt: hrRow.updatedAt, documentsAccepted: true,
+  });
   await employeeTask('questionnaire_submitted');
   assert.doesNotMatch((await enterprise.get(endpoint)).text, /Private request title|Private request instructions|Private review feedback/);
   await lawyer.put(draft + a + '/status').send({ status: 'closed' }).expect(200);

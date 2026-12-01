@@ -12,7 +12,7 @@ import { casePlaybooks } from './caseTools';
 import { mountPetition } from './petitionRoutes';
 import { mountCaseTools } from './caseToolsRoutes';
 import { hasCurrentConsent } from './consent';
-import { mountEnterpriseCases } from './enterpriseRoutes';
+import { enterpriseProgress, mountEnterpriseCases } from './enterpriseRoutes';
 import { mountDocumentRequests } from './documentRequests';
 import { AiClient, AiProviderError, fillTemplate, type FetchLike } from './ai/provider';
 import { AccessLog, parseAnchor, stdoutAnchorSink, type AnchorSink } from './accessLog';
@@ -206,7 +206,8 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
     api.get('/draft-matters', allow('lawyer'), (req: AuthedRequest, res) => {
       const rows = drafts.list(req.account!.id);
       audit(req, 'draft.list');
-      res.json(rows.map(row => row.request ? { ...row, requestedEmployeeId: requestedAccount(row.request.email)?.id ?? null } : row));
+      res.json(rows.map(row => row.request ? { ...row, progress: enterpriseProgress(row, drafts),
+        requestedEmployeeId: requestedAccount(row.request.email)?.id ?? null } : row));
     });
     api.post('/draft-matters', allow('lawyer'), (req: AuthedRequest, res) => {
       const label = req.body?.label;
@@ -221,7 +222,7 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
       const row = drafts.setStatus(req.account!.id, req.params.id, req.body.status);
       if (!row) return res.status(404).json({ error: 'matter not found' });
       audit(req, 'draft.status.update', 'ok', row.id);
-      res.json(row);
+      res.json(row.request ? { ...row, progress: enterpriseProgress(row, drafts) } : row);
     });
   }
 
@@ -385,15 +386,16 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
     if (!detected || !ALLOWED_MIME.has(detected)) return res.status(415).json({ error: 'unsupported file type' });
     const id = crypto.randomUUID();
     const filename = path.basename(f.originalname).replace(/[^\w.\- ()]/g, '_').slice(0, 200) || 'file';
+    const material: Material = { id, ownerId: req.account!.id, filename, mimeType: detected, size: f.size, uploadedAt: now(), category: null };
     const target = intakeStore(res);
     target.putBlob(id, f.buffer);
     try {
       target.update(st => {
-        st.materials.push({ id, ownerId: req.account!.id, filename, mimeType: detected, size: f.size, uploadedAt: now(), category: null });
+        st.materials.push(material);
       });
     } catch (err) { target.deleteBlob(id); throw err; }
     audit(req, 'material.upload', 'ok', id);
-    res.status(201).json({ id });
+    res.status(201).json(materialMeta(material));
   });
 
   /** Owner (employee) or lawyer only. 404 (not 403) for others so ids can't be probed. */
