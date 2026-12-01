@@ -3,7 +3,11 @@ import type { DraftRegister } from './draftRegister';
 
 export type TrialRole = 'enterprise' | 'lawyer' | 'employee';
 export interface TrialStep { id: string; role: TrialRole; title: string; done: boolean }
-export interface TrialProgress { steps: TrialStep[]; next: { role: TrialRole; title: string } | null }
+export interface TrialProgress {
+  steps: TrialStep[];
+  next: { id: string; role: TrialRole; title: string } | null;
+  matterId?: string;
+}
 
 const step = (id: string, role: TrialRole, title: string, done: boolean): TrialStep => ({ id, role, title, done });
 
@@ -36,9 +40,12 @@ export function trialProgress(register: DraftRegister, lawyerId: string, employe
   ];
   steps.push(step('hr_progress', 'enterprise', 'Check case progress as HR', steps.every(item => item.done) && hrChecked));
   // A returned item hands the case back to an earlier role; point there instead of at the unchecked step.
-  if (decision === 'returned') return { steps, next: { role: 'enterprise', title: 'Revise the returned request and resubmit it' } };
+  const matterId = row?.id;
+  if (decision === 'returned') return { steps, matterId,
+    next: { id: 'hr_revise', role: 'enterprise', title: 'Revise the returned request and resubmit it' } };
   if (documents.some(item => item.status === 'returned'))
-    return { steps, next: { role: 'employee', title: 'Replace the returned files and resubmit them' } };
+    return { steps, matterId,
+      next: { id: 'employee_documents', role: 'employee', title: 'Replace the returned files and resubmit them' } };
   const pending = steps.find(item => !item.done);
-  return { steps, next: pending ? { role: pending.role, title: pending.title } : null };
+  return { steps, matterId, next: pending ? { id: pending.id, role: pending.role, title: pending.title } : null };
 }

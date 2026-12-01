@@ -69,7 +69,8 @@ test('guided trial runs HR, attorney and employee handoffs without sharing case 
   await participant.put(`${docs}/${doc.id}/review`).send({ decision: 'accepted', revision: submission.revision }).expect(200);
   await participant.post('/trial/role').send({ role: 'enterprise' }).expect(200);
   const { body: progress } = await participant.get('/api/enterprise/requests').expect(200);
-  assert.equal(progress[0].stage, 'intake_submitted');
+  assert.equal(progress[0].stage, 'in_review');
+  assert.equal(progress[0].documentsAccepted, true);
   await participant.post('/auth/logout').expect(200);
   await participant.get('/api/me').expect(401);
   await participant.post('/trial/redeem').send({ token }).expect(200);

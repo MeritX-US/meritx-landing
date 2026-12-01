@@ -2,7 +2,7 @@ import type { Response, Router } from 'express';
 import { allow, type AuthedRequest } from './auth';
 import type { DraftMatter, DraftRegister } from './draftRegister';
 
-function progress(row: DraftMatter, drafts: DraftRegister) {
+export function enterpriseProgress(row: DraftMatter, drafts: DraftRegister) {
   const request = row.request!;
   if (request.decision === 'returned') return { stage: 'returned', next: 'HR', updatedAt: row.updatedAt };
   if (request.decision === 'pending') return { stage: 'awaiting_firm', next: 'Law firm', updatedAt: row.updatedAt };
@@ -16,6 +16,9 @@ function progress(row: DraftMatter, drafts: DraftRegister) {
     return { stage: 'documents_needed', next: 'Employee', updatedAt: updated };
   if (documents.some(item => item.status === 'submitted'))
     return { stage: 'documents_submitted', next: 'Law firm', updatedAt: updated };
+  if (documents.length && documents.every(item => item.status === 'accepted'))
+    return { stage: row.status === 'drafting' ? 'drafting' : 'in_review', next: 'Law firm',
+      updatedAt: updated, documentsAccepted: true };
   if (row.status === 'documents_needed') return documents.length
     ? { stage: 'in_review', next: 'Law firm', updatedAt: updated }
     : { stage: row.status, next: 'Employee', updatedAt: row.updatedAt };
@@ -31,7 +34,7 @@ function progress(row: DraftMatter, drafts: DraftRegister) {
 
 function enterpriseView(row: DraftMatter, drafts: DraftRegister) {
   const { email, summary, decision, note } = row.request!;
-  return { id: row.id, reference: row.label, email, summary, decision, note, ...progress(row, drafts) };
+  return { id: row.id, reference: row.label, email, summary, decision, note, ...enterpriseProgress(row, drafts) };
 }
 
 export function mountEnterpriseCases(api: Router, drafts: DraftRegister, lawyerId: string,
@@ -68,6 +71,6 @@ export function mountEnterpriseCases(api: Router, drafts: DraftRegister, lawyerI
     if (row === 'missing') return res.status(404).json({ error: 'Request unavailable' });
     if (row === 'conflict') return res.status(409).json({ error: 'Request already reviewed' });
     audit(req, decision === 'accepted' ? 'enterprise.request.accept' : 'enterprise.request.return', 'ok', row.id);
-    res.json(row);
+    res.json({ ...row, progress: enterpriseProgress(row, drafts) });
   });
 }
