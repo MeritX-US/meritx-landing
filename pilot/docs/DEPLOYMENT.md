@@ -69,8 +69,8 @@ Leave the workspace origin out of the public sitemap.
 | `PILOT_ENCRYPTION_KEY` | `openssl rand -base64 32`; keep an offline backup | host secret store |
 | `DOWNLOAD_URL_SECRET` | `openssl rand -base64 48`, ≠ SESSION_SECRET | host secret store |
 | `DOWNLOAD_URL_TTL_SECONDS` | default 60 (max 300) | host env |
-| `AI_PROVIDER`, `AI_MODEL` | choose after vendor verification; keep `none` until then | host env |
-| `AI_API_KEY` | new key from a **paid** project dedicated to the pilot | host secret store |
+| `AI_PROVIDER`, `AI_MODEL` | demo defaults to `none`; the landing MVP's Gemini model is `gemini-2.5-flash`. Set `gemini` only after vendor verification | host env |
+| `AI_API_KEY` | separate key from a **paid** project dedicated to the pilot; do not copy the landing MVP service's secret | host secret store |
 | `AI_PAID_TIER_VERIFIED` | `true` only after `docs/AI_VENDOR_VERIFICATION.md` is done | host env |
 | `AI_PROMPTS_FILE` | untracked prompt templates (Render Secret File) | host secret file |
 | `PILOT_ACCESS_LOG_ANCHOR_STDOUT` | keep `true`: anchor line per access-log append goes to Render logs (off-disk). Consider a Render log stream for retention beyond the plan's log window | host env |

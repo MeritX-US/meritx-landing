@@ -20,8 +20,8 @@ const roles = new Set(['enterprise', 'lawyer', 'employee']);
 const secret = () => randomBytes(32).toString('base64');
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
-export function createDemoApp({ root, password, organizerKey, secureCookies = true, now = Date.now }: {
-  root: string; password: string; organizerKey?: string; secureCookies?: boolean; now?: () => number;
+export function createDemoApp({ root, password, organizerKey, secureCookies = true, now = Date.now, aiEnv = process.env }: {
+  root: string; password: string; organizerKey?: string; secureCookies?: boolean; now?: () => number; aiEnv?: NodeJS.ProcessEnv;
 }) {
   if (Buffer.byteLength(password) < 32) throw new Error('Set a random PILOT_DEMO_PASSWORD of at least 32 bytes');
   if (organizerKey && (Buffer.byteLength(organizerKey) < 32 || organizerKey === password))
@@ -39,9 +39,15 @@ export function createDemoApp({ root, password, organizerKey, secureCookies = tr
   const consent = loadConsentDocument({ NODE_ENV: 'development' })!;
   const trialCookie = secureCookies ? '__Host-mx_trial_workspace' : 'mx_trial_workspace';
   const cookieOptions = { httpOnly: true, secure: secureCookies, sameSite: 'strict' as const, path: '/' };
+  // The hosted synthetic demo can use the same Gemini API family as the landing MVP,
+  // but receives its own Render secrets. Keep AI disabled unless explicitly configured.
+  const aiSettings = Object.fromEntries([
+    'AI_PROVIDER', 'AI_PAID_TIER_VERIFIED', 'AI_MODEL', 'AI_API_KEY', 'AI_API_KEY_FILE',
+    'AI_BASE_URL', 'AI_TIMEOUT_MS', 'AI_MAX_OUTPUT_TOKENS', 'AI_PROMPTS_FILE',
+  ].filter(key => aiEnv[key] !== undefined).map(key => [key, aiEnv[key]])) as NodeJS.ProcessEnv;
   function buildWorkspace(dir: string, guided: boolean) {
     const cfg = loadConfig({
-      PRIVATE_MODE: 'true', NODE_ENV: 'production', AI_PROVIDER: 'none',
+      ...aiSettings, PRIVATE_MODE: 'true', NODE_ENV: 'production', AI_PROVIDER: aiEnv.AI_PROVIDER || 'none',
       SECURE_COOKIES: String(secureCookies), TRUST_PROXY: String(secureCookies),
       SESSION_SECRET: secret(), DOWNLOAD_URL_SECRET: secret(), PILOT_ENCRYPTION_KEY: secret(),
       PILOT_DATA_DIR: path.join(dir, 'original'), PILOT_DRAFT_REGISTER_DIR: path.join(dir, 'register'),

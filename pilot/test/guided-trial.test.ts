@@ -9,6 +9,14 @@ import { createDemoApp } from '../src/demoApp';
 const password = 'synthetic test password for shared preview';
 const organizerKey = 'different synthetic test organizer key';
 
+test('hosted demo accepts explicit Gemini settings but keeps the paid-account gate', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mx-demo-ai-config-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  assert.throws(() => createDemoApp({ root, password, organizerKey, secureCookies: false,
+    aiEnv: { AI_PROVIDER: 'gemini', AI_MODEL: 'gemini-2.5-flash', AI_API_KEY: 'test-only-not-a-secret' },
+  }), /AI_PAID_TIER_VERIFIED/);
+});
+
 function demo(t: TestContext, options: { organizerKey?: string; now?: () => number; secureCookies?: boolean } = { organizerKey }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mx-guided-trial-'));
   const { app, stopCleanup } = createDemoApp({ root, password, secureCookies: false, ...options });

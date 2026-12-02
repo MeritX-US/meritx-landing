@@ -44,7 +44,7 @@ services:
       - key: AI_PROVIDER
         value: none                   # switch only after AI vendor verification
       - key: AI_MODEL
-        sync: false
+        value: gemini-2.5-flash          # same text-generation model as the landing MVP; provider stays off by default
       - key: AI_API_KEY
         sync: false
       - key: AI_PAID_TIER_VERIFIED

@@ -8,7 +8,7 @@ by a human after this checklist is completed **for the exact account/project who
 Paste screenshots and dates into the pilot's private file (not this repo), then copy the verified
 wording into the consent form's `[LIST VENDORS AND VERIFIED TERMS]`.
 
-Summaries below quote/paraphrase the vendor pages as fetched on 2026-10-18 and are **not**
+Summaries below quote/paraphrase the vendor pages as checked on 2026-12-02 and are **not**
 legal conclusions. Terms change. Re-read the live pages and your signed agreement.
 
 ## What the code already does (independent of vendor)
@@ -36,21 +36,24 @@ legal conclusions. Terms change. Re-read the live pages and your signed agreemen
 | 8 | Who at MeritX holds the key; key scoped to this pilot only; rotation plan | Internal note |
 | 9 | Deletion: confirm nothing persists beyond (2); record for the case-close certificate | Note |
 
-## Google – Gemini API (`AI_PROVIDER=gemini`)
-- Terms: https://ai.google.dev/gemini-api/terms. These say **Unpaid Services** (free quota,
-  AI Studio without billing) **are used to improve products, with human review**, so they must not be used.
-  For **Paid Services** (Cloud project with active billing) the terms say Google "doesn't use your prompts …
-  or responses to improve our products". It processes under the Data Processing Addendum, and it "logs prompts
-  and responses for a limited period of time, solely for detecting and preventing violations of the Prohibited Use Policy".
-  The terms also note data "may be stored transiently or cached in any country". → Verify that period (#2) and region (#6).
-- Data logging / abuse monitoring / ZDR: https://ai.google.dev/gemini-api/docs/logs-policy ,
-  https://ai.google.dev/gemini-api/docs/zdr (check whether ZDR is offered for the Gemini API).
-  An enterprise alternative is Vertex AI (https://cloud.google.com/vertex-ai/generative-ai/docs/data-governance ,
-  https://cloud.google.com/vertex-ai/generative-ai/docs/vertex-ai-zero-data-retention). Vertex needs
-  service-account auth and is **not implemented** in this PR.
-- Files API: we don't use it. https://ai.google.dev/gemini-api/docs/files (the existing public demo does use it.)
-- Data Processing Addendum: https://cloud.google.com/terms/data-processing-addendum
-- Pricing: https://ai.google.dev/gemini-api/docs/pricing (the paid tier table states "Used to improve our products: No").
+## Google Gemini API (`AI_PROVIDER=gemini`)
+- Terms and tiers: https://ai.google.dev/gemini-api/terms and https://ai.google.dev/gemini-api/docs/pricing.
+  Google says Paid Services do not use prompts or responses to improve products; unpaid quota does.
+  Verify billing is active on the exact project. Do not use a free-tier key.
+- Project logs are separate from abuse-monitoring logs. Google's live logging docs say Generate Content
+  calls for projects created on or after 2026-10-26 have project logging on by default; project owners
+  can turn it off in AI Studio. If enabled, logs are private to the project by default, retained for
+  7, 14, 28, or 55 days (55 days by default), and can be shared with Google for improvement. Verify
+  the exact project's logging setting and ensure no sensitive logs are shared:
+  https://ai.google.dev/gemini-api/docs/logs-policy.
+- Abuse-monitoring retention is separate. Google's ZDR guidance says paid requests may be retained for
+  a limited period for abuse monitoring; guaranteed ZDR or enterprise data processing requires Vertex AI.
+  This pilot does not implement Vertex AI. It also avoids Gemini Files API, explicit context caching,
+  and grounding/search. See https://ai.google.dev/gemini-api/docs/zdr.
+- Data processing terms: https://cloud.google.com/terms/data-processing-addendum. Check which terms
+  apply to the selected project/account and the processing regions in the live agreement.
+- This pilot sends documents inline to Generate Content. The public landing MVP uses Gemini Files API;
+  that storage behavior is **not** copied to the pilot.
 
 ## OpenAI API (`AI_PROVIDER=openai`)
 - Data controls: https://platform.openai.com/docs/guides/your-data. This page says API data is not used for training
