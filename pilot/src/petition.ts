@@ -4,7 +4,6 @@ import path from 'path';
 import { PDFCheckBox, PDFDocument, PDFDropdown, StandardFonts, PageSizes } from 'pdf-lib';
 import { AUTOFILL_FIELD_SEMANTIC_MAP, FORMS } from './formFields';
 import type { Material, PilotState } from './store';
-import factCatalog from './playbookFacts.json';
 import { casePlaybooks } from './caseTools';
 
 const identity: Record<string, string> = {
@@ -28,7 +27,7 @@ export interface PetitionDraft {
 export function factDefinitions(state: PilotState) {
   const common = Object.fromEntries(Object.values(identity).map(key => [key, key.replaceAll('_', ' ')]));
   const selected = casePlaybooks(state).find(book => book.id === state.playbook?.id);
-  return { ...common, ...(selected?.facts ?? (factCatalog as Record<string, Record<string, string>>)[state.playbook?.id ?? 'general_intake_v1']) };
+  return { ...common, ...(selected?.facts ?? {}) };
 }
 
 export function petitionDraft(state: PilotState): PetitionDraft {

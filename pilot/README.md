@@ -181,9 +181,11 @@ and scenario, then link uploaded files to checklist items. The checklist shows r
 items awaiting a linked file. A linked file records the lawyer's classification and still
 requires substantive review. The selection and file links are encrypted with the case.
 
-`src/playbookCatalog.json` is the document checklist snapshot from
-`app/server/playbooks/*.json`. Update the snapshot when changing the MVP's document lists
-or scenario definitions. The pilot checklist uses the existing case files locally.
+`../app/server/playbooks/*.json` is the canonical playbook source. The full definitions
+used by the pilot are generated into `src/playbookDefinitions.json`; do not edit that file
+directly. After changing a source playbook, run `npm run sync:pilot-playbooks` from the
+repository root. CI checks that the generated copy is current. The pilot uses the selected
+definition against the files stored in the same encrypted case.
 
 ### MVP petition preparation
 

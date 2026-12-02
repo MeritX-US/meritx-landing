@@ -134,6 +134,21 @@ a:hover { color: var(--ink); }
 
 #view { display: grid; gap: 1rem; }
 #synthetic-demo { margin-block-end: 1rem; }
+.analysis-card {
+  margin-block: 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--brass-soft);
+  border-radius: 0.75rem;
+  background: var(--paper);
+}
+.analysis-card h4, .analysis-card h5 { margin-block: 0.4rem 0.75rem; }
+.analysis-card h5 { margin-top: 1rem; }
+.analysis-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.65rem; }
+.analysis-scores > div { padding: 0.75rem; border: 1px solid var(--rule); border-radius: 0.5rem; }
+.analysis-scores dt { font-weight: 600; }
+.analysis-scores dd { margin: 0.35rem 0 0; }
+.analysis-card fieldset { display: grid; gap: 0.4rem; margin-block: 0.8rem; }
+.analysis-card fieldset label { overflow-wrap: anywhere; }
 .workspace-heading {
   display: flex;
   justify-content: space-between;

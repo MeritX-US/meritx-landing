@@ -390,7 +390,8 @@
     const feedback = el('p', { role: 'status' });
     panel.append(feedback);
     try {
-      const { catalog, selection, documents, materials, classifyAvailable, openRequests = [], closed } = await api('GET', url);
+      const { catalog, selection, documents, materials, classifyAvailable, openRequests = [], closed,
+        analysis, analysisCurrent, analysisAvailable, hasTranscript } = await api('GET', url);
       const playbook = el('select', { required: '' }, el('option', { value: '' }, 'Select a playbook'),
         catalog.map(p => el('option', { value: p.id }, p.caseType === 'unknown' ? 'General intake' : p.caseType)));
       const scenario = el('select', { required: '' });
@@ -415,7 +416,62 @@
       } }, el('label', {}, 'Playbook', playbook), el('label', {}, 'Scenario', scenario), save));
       if (!selection || !documents.length) return;
 
-      const outstanding = documents.filter(d => d.required && !materials.some(m => m.documentId === d.id)).length;
+      if (analysisAvailable || analysis) {
+        const analysisCard = el('section', { class: 'analysis-card', 'aria-label': 'Structured case analysis' },
+          el('h4', {}, 'Structured case analysis'));
+        const analysisStatus = el('p', { class: 'muted', role: 'status' });
+        if (analysis && !analysisCurrent) analysisStatus.textContent = 'Case inputs changed since this analysis. Rerun it before using its findings.';
+        else if (analysis) analysisStatus.textContent = 'AI-supported attorney draft · Generated ' + new Date(analysis.generatedAt).toLocaleString();
+        if (analysisAvailable) {
+          const choices = materials.filter(material => material.analyzable).map(material => {
+            const checked = el('input', { type: 'checkbox', checked: '' });
+            return { id: material.id, checked, row: el('label', {}, checked, ' ', material.filename) };
+          });
+          const withTranscript = el('input', { type: 'checkbox', ...(hasTranscript ? { checked: '' } : {}), disabled: !hasTranscript });
+          const run = el('button', { type: 'button', class: 'button-primary', onclick: async () => {
+            run.disabled = true;
+            analysisStatus.textContent = 'Analyzing selected case materials…';
+            try {
+              await api('POST', base + '/playbook-analysis', {
+                materialIds: choices.filter(choice => choice.checked.checked).map(choice => choice.id),
+                includeTranscript: withTranscript.checked,
+              });
+              await renderPlaybookChecklist(panel, base, requestItem);
+            } catch (error) { analysisStatus.textContent = error.message; }
+            finally { run.disabled = false; }
+          } }, 'Run structured analysis');
+          analysisCard.append(el('p', { class: 'muted' }, 'Reviews selected files and questionnaire answers against this playbook. Results are a draft for attorney review.'),
+            el('fieldset', {}, el('legend', {}, 'Files to include'), choices.map(choice => choice.row),
+              el('label', {}, withTranscript, ' Include saved consultation transcript')),
+            run);
+        } else if (!analysis) {
+          analysisStatus.textContent = 'Structured analysis is unavailable until the attorney has current case consent and a verified AI provider is configured.';
+        }
+        analysisCard.append(analysisStatus);
+        if (analysis && analysisCurrent) {
+          analysisCard.append(el('h5', {}, 'Readiness scores'), el('dl', { class: 'analysis-scores' },
+            Object.entries(analysis.scores).map(([id, value]) => el('div', {}, el('dt', {}, id.replace(/[A-Z]/g, letter => ' ' + letter).replace(/^./, letter => letter.toUpperCase())),
+              el('dd', {}, (value.score === null ? 'Not scored' : value.score + '/100') + ' · ' + value.reasoning)))));
+          if (analysis && analysisCurrent && analysis.riskFlags.length) analysisCard.append(el('h5', {}, 'Attorney review flags'),
+            el('ul', {}, analysis.riskFlags.map(flag => el('li', {}, el('strong', {}, flag.severity + ': ' + flag.label), ' — ', flag.message))));
+          if (analysis && analysisCurrent && analysis.evidence.length) analysisCard.append(el('h5', {}, 'Evidence map'), el('ul', {}, analysis.evidence.map(item =>
+            el('li', {}, item.category + ' · ' + item.type + ' · ' + item.strength + ' · ' +
+              item.materialIds.map(id => materials.find(material => material.id === id)?.filename || 'Selected file').join(', ')))));
+          if (analysis && analysisCurrent && Object.keys(analysis.facts).length) analysisCard.append(el('details', {}, el('summary', {}, 'Extracted facts and sources'),
+            el('ul', {}, Object.entries(analysis.facts).map(([id, fact]) => el('li', {}, el('strong', {}, id.replaceAll('_', ' ') + ': '),
+              typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value), ' · ', fact.confidence, ' · ',
+              [...fact.materialIds.map(source => materials.find(material => material.id === source)?.filename || 'Selected file'), ...fact.answerIds.map(source => 'Questionnaire: ' + source)].join(', ')))));
+          if (analysis && analysisCurrent && analysis.followUps.length) analysisCard.append(el('h5', {}, 'Follow-up questions'), el('ul', {}, analysis.followUps.map(item =>
+            el('li', {}, el('strong', {}, item.priority.toUpperCase() + ': '), item.question, item.reason ? ' — ' + item.reason : ''))));
+          if (analysis && analysisCurrent && analysis.timelineConflict.detected) analysisCard.append(el('p', { class: 'notice' },
+            'Possible timeline conflict · ' + analysis.timelineConflict.details));
+        }
+        panel.append(analysisCard);
+      }
+
+      const outstanding = documents.filter(d => d.required &&
+        (['missing', 'needs_supplementation'].includes(d.analysisStatus) ||
+          (!d.analysisStatus && !materials.some(m => m.documentId === d.id)))).length;
       panel.append(el('p', {}, outstanding + ' required checklist items awaiting a linked file.'),
         el('ul', {}, documents.map(d => {
           const linked = materials.filter(m => m.documentId === d.id).map(m => m.filename);
@@ -425,8 +481,9 @@
           }[pending.status];
           return el('li', {}, d.label, ' (' + (d.required ? 'required' : 'optional') + ')',
             linked.length ? ' · ' + linked.join(', ') : ' · No file linked',
+            d.analysisStatus ? el('p', { class: 'muted' }, 'Analysis: ' + d.analysisStatus.replaceAll('_', ' ') + (d.analysisReason ? ' · ' + d.analysisReason : '')) : '',
             status ? el('p', { class: 'muted' }, status) : '',
-            requestItem && !closed && !pending && !linked.length ? el('p', {},
+            requestItem && !closed && !pending && (!linked.length || d.analysisStatus === 'needs_supplementation') ? el('p', {},
               el('button', { type: 'button', onclick: () => requestItem(d, selection),
                 'aria-label': 'Request ' + d.label }, 'Request this document')) : '');
         })));

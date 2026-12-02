@@ -1,10 +1,10 @@
 name: pilot-ci
 on:
   pull_request:
-    paths: ['pilot/**', 'netlify.toml', '.github/workflows/pilot-ci.yml']
+    paths: ['pilot/**', 'app/server/playbooks/**', 'scripts/sync-pilot-playbooks.mjs', 'package.json', 'netlify.toml', '.github/workflows/pilot-ci.yml']
   push:
     branches: ['pilot/**', 'main']
-    paths: ['pilot/**', 'netlify.toml', '.github/workflows/pilot-ci.yml']
+    paths: ['pilot/**', 'app/server/playbooks/**', 'scripts/sync-pilot-playbooks.mjs', 'package.json', 'netlify.toml', '.github/workflows/pilot-ci.yml']
 permissions:
   contents: read
 jobs:
@@ -22,6 +22,8 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: pilot/package-lock.json
+      - run: node scripts/sync-pilot-playbooks.mjs --check
+        working-directory: .
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

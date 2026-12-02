@@ -1,9 +1,10 @@
-import defaultCatalog from './playbookCatalog.json';
-import defaultFacts from './playbookFacts.json';
-import defaultRules from './playbookRules.json';
+import defaultDefinitions from './playbookDefinitions.json';
 import type { PilotState } from './store';
 
-export interface ChecklistDocument { id: string; label: string; required: boolean; scenarios: string[] }
+export interface ChecklistDocument {
+  id: string; label: string; required: boolean; scenarios: string[]; category?: string;
+  conditional?: boolean; conditionFact?: string;
+}
 export interface CasePlaybook {
   id: string;
   caseType: string;
@@ -18,14 +19,31 @@ export interface CaseToolsState {
   calls?: { id: string; startedAt: string; sid?: string; materialId?: string }[];
 }
 
+const builtInPlaybooks: CasePlaybook[] = defaultDefinitions.map(definition => ({
+  id: definition.playbook_id,
+  caseType: definition.case_type,
+  scenarios: Object.fromEntries(Object.entries(definition.scenarios).map(([id, scenario]) => [id, scenario.label || id])),
+  documents: Object.entries(definition.required_documents).flatMap(([category, documents]) =>
+    documents.map((document: { id: string; label: string; required: boolean; conditional?: boolean; condition_fact?: string; applies_to: string[] }) => ({
+      id: document.id,
+      label: document.label,
+      required: !!document.required && !document.conditional,
+      scenarios: document.applies_to,
+      category,
+      ...(document.conditional ? { conditional: true, conditionFact: document.condition_fact } : {}),
+    }))),
+  facts: Object.fromEntries(definition.required_facts.map(fact => [fact.id, fact.label])),
+  rules: {
+    evidence_map: definition.evidence_map,
+    escalation_flags: definition.escalation_flags,
+    scoring: definition.scoring,
+    refinement_guidelines: definition.refinement_guidelines,
+  },
+}));
+
 export function casePlaybooks(state: PilotState): CasePlaybook[] {
   const custom = state.caseTools?.playbooks ?? [];
-  const builtIn = defaultCatalog.filter(book => !custom.some(entry => entry.id === book.id)).map(book => ({
-    ...book,
-    scenarios: Object.fromEntries(Object.entries(book.scenarios).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    facts: (defaultFacts as Record<string, Record<string, string>>)[book.id],
-    rules: (defaultRules as Record<string, Record<string, unknown>>)[book.id],
-  }));
+  const builtIn = builtInPlaybooks.filter(book => !custom.some(entry => entry.id === book.id));
   return [...builtIn, ...custom];
 }
 

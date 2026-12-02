@@ -11,6 +11,8 @@ import { DraftRegister } from './draftRegister';
 import { casePlaybooks } from './caseTools';
 import { mountPetition } from './petitionRoutes';
 import { mountCaseTools } from './caseToolsRoutes';
+import { mountPlaybookAnalysis } from './playbookAnalysisRoutes';
+import { playbookAnalysisFingerprint } from './playbookAnalysis';
 import { hasCurrentConsent } from './consent';
 import { enterpriseProgress, mountEnterpriseCases } from './enterpriseRoutes';
 import { mountDocumentRequests } from './documentRequests';
@@ -258,8 +260,10 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
   });
 
   const intakeStore = (res: Response): Store => res.locals.intakeStore || store;
+  mountDocumentRequests(intake, intakeStore, cfg.consentDocument, audit);
   mountPetition(intake, intakeStore, ai, cfg.ai.prompts?.petition, cfg.consentDocument, audit);
   mountCaseTools(intake, intakeStore, ai, cfg, audit, deps.voiceFetch);
+  mountPlaybookAnalysis(intake, intakeStore, ai, cfg, audit);
   const downloadIdentity = (res: Response, id: string) => res.locals.matterId ? res.locals.matterId + '/' + id : id;
 
   intake.get('/playbook-checklist', allow('lawyer'), (req: AuthedRequest, res) => {
@@ -268,11 +272,19 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
     const classifyAvailable = ai.enabled && hasCurrentConsent(state, cfg.consentDocument);
     const selection = state.playbook;
     const playbook = playbooks.find(p => p.id === selection?.id);
-    const documents = playbook?.documents.filter(d => d.scenarios.includes(selection!.scenario)) ?? [];
+    const analysis = state.playbookAnalysis ?? null;
+    const analysisCurrent = !!analysis && analysis.playbookId === selection?.id && analysis.scenario === selection?.scenario &&
+      analysis.sourceFingerprint === playbookAnalysisFingerprint(state, analysis.materialIds, analysis.includeTranscript);
+    const analyzedDocuments = new Map(analysisCurrent ? analysis!.documents.map(item => [item.id, item]) : []);
+    const documents = playbook?.documents.filter(d => d.scenarios.includes(selection!.scenario)).map(document => {
+      const finding = analyzedDocuments.get(document.id);
+      return finding ? { ...document, required: finding.required, analysisStatus: finding.status, analysisReason: finding.reason } : document;
+    }) ?? [];
     const materials = state.materials.map(m => ({
       id: m.id,
       filename: m.filename,
       ...(classifyAvailable ? { classifiable: ['application/pdf', 'text/plain', 'image/jpeg', 'image/png'].includes(m.mimeType) } : {}),
+      ...(classifyAvailable ? { analyzable: ai.partition([{ mimeType: m.mimeType, data: Buffer.alloc(0), filename: m.filename }]).send.length > 0 } : {}),
       documentId: playbook ? m.checklistDocuments?.[playbook.id] ?? null : null,
     }));
     const openRequests = (state.documentRequests ?? []).flatMap(request => {
@@ -283,7 +295,9 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
     });
     audit(req, 'playbook.checklist.view');
     res.json({ catalog: playbooks.map(({ id, caseType, scenarios }) => ({ id, caseType, scenarios })),
-      selection, documents, materials, classifyAvailable, openRequests, closed: res.locals.matterStatus === 'closed' });
+      selection, documents, materials, classifyAvailable, openRequests, closed: res.locals.matterStatus === 'closed',
+      analysis, analysisCurrent, analysisAvailable: !!selection && ai.enabled && !!cfg.ai.prompts && hasCurrentConsent(state, cfg.consentDocument),
+      hasTranscript: !!state.caseTools?.consultation?.transcript });
   });
 
   intake.put('/playbook-checklist', allow('lawyer'), (req: AuthedRequest, res) => {

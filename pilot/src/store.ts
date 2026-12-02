@@ -3,6 +3,7 @@ import path from 'path';
 import type { Cipher } from './crypto';
 import type { PetitionDraft } from './petition';
 import type { CaseToolsState } from './caseTools';
+import type { StoredPlaybookAnalysis } from './playbookAnalysis';
 
 /**
  * Single-case data model for the private pilot. One case, one employee,
@@ -55,6 +56,7 @@ export interface Assessment {
 export interface PilotState {
   documentRequests?: DocumentRequest[];
   caseTools?: CaseToolsState;
+  playbookAnalysis?: StoredPlaybookAnalysis;
   primaryEmployeeId?: string; // original case membership, pinned when multiple employees are enabled
   petition?: PetitionDraft;
   playbook?: { id: string; scenario: string };
