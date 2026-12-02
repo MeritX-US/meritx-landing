@@ -59,6 +59,7 @@ export function mountPlaybookAnalysis(router: Router, storeFor: (res: Response) 
         checklist: playbook.documents.filter(document => document.scenarios.includes(selection.scenario)),
         evidenceMap: playbook.rules?.evidence_map ?? {},
         escalationFlags: playbook.rules?.escalation_flags ?? [],
+        advisorySignals: playbook.rules?.ai_signal_flags ?? [],
         scoring: playbook.rules?.scoring ?? {},
       };
       const vars = {
@@ -77,7 +78,7 @@ export function mountPlaybookAnalysis(router: Router, storeFor: (res: Response) 
         riskFlags: [{ id: '<playbook escalation flag id>', materialIds: ['selected material id'] }],
         followUps: [{ question: 'specific follow-up question', reason: 'why the case needs this', priority: 'critical|high|medium|low' }],
         timelineConflict: { detected: false, details: '' },
-      }, null, 2)}\n\nFacts must use only IDs in requiredFacts. Documents must use only IDs in checklist. Evidence categories and risk flag IDs must come from the playbook. Cite every fact and evidence item with selected material IDs and/or questionnaire answer IDs. Omit uncertain evidence links. Include all checklist documents for this scenario; mark conditional documents not_applicable unless the supplied facts establish their condition. Scores are attorney-review estimates, never legal conclusions.`;
+      }, null, 2)}\n\nFacts must use only IDs in requiredFacts. Documents must use only IDs in checklist. Evidence categories and risk flag IDs must come from the playbook. Cite every fact and evidence item with selected material IDs and/or questionnaire answer IDs. Omit uncertain evidence links. Include all checklist documents for this scenario; mark conditional documents not_applicable unless the supplied facts establish their condition. Scores are attorney-review estimates, never legal conclusions. Do not choose risk flags; the server evaluates each playbook trigger deterministically.`;
       audit(req, 'ai.playbookAnalysis.request', 'ok', ai.label + ':files=' + attachments.length);
       let generated;
       try { generated = await ai.generate({ system: cfg.ai.prompts.assessment.system, prompt, attachments }); }

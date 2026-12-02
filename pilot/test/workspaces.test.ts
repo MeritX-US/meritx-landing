@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import request from 'supertest';
+import { PDFDocument } from 'pdf-lib';
 import { createApp } from '../src/app';
 import { DraftRegister } from '../src/draftRegister';
 import { accountsJson, agents, loginAs, makeApp, PW } from './helpers';
@@ -262,6 +263,18 @@ test('employee accepts an invitation and submits intake scoped to that matter', 
   await employee.post(intake + '/consent').send({ agree: true }).expect(200);
   await employee.put(intake + '/questionnaire').send({ answers: { notes: 'Synthetic answer' }, submit: true }).expect(200);
   const file = await employee.post(intake + '/materials').attach('file', Buffer.from('Synthetic text'), 'fixture.txt').expect(201);
+  const secondFile = await employee.post(intake + '/materials').attach('file', Buffer.from('Synthetic evidence'), 'evidence.txt').expect(201);
+  await employee.put(intake + '/materials/filenames').send({ changes: [{ id: file.body.id, expectedFilename: 'fixture.txt', filename: 'private.txt' }] }).expect(403);
+  await lawyer.put(intake + '/materials/filenames').send({ changes: [
+    { id: file.body.id, expectedFilename: 'outdated.txt', filename: 'applicant-bio.txt' },
+  ] }).expect(409);
+  await lawyer.put(intake + '/materials/filenames').send({ changes: [
+    { id: file.body.id, expectedFilename: 'fixture.txt', filename: 'applicant-bio.txt' },
+    { id: secondFile.body.id, expectedFilename: 'evidence.txt', filename: 'employment-proof.txt' },
+  ] }).expect(200);
+  const renamed = (await lawyer.get(intake + '/materials').expect(200)).body;
+  assert.equal(renamed.find((item: any) => item.id === file.body.id).filename, 'applicant-bio.txt');
+  assert.equal(renamed.find((item: any) => item.id === secondFile.body.id).filename, 'employment-proof.txt');
   const petition = intake + '/petition';
   await employee.get(petition).expect(403);
   await lawyer.get(petition + '/pdf').expect(409);
@@ -295,6 +308,16 @@ test('employee accepts an invitation and submits intake scoped to that matter', 
   g28Review = (await lawyer.get(g28).expect(200)).body;
   await lawyer.put(g28).send({ revision: g28Review.revision, changes: { G28_AttyState: 'NY' } }).expect(200);
   await lawyer.get(g28 + '/pdf').expect(409);
+  draft = (await lawyer.get(petition).expect(200)).body;
+  assert.deepEqual(draft.signedOffFormKeys, []);
+  g28Review = (await lawyer.get(g28).expect(200)).body;
+  await lawyer.post(g28 + '/review').send({ revision: g28Review.revision }).expect(200);
+  draft = (await lawyer.get(petition).expect(200)).body;
+  assert.deepEqual(draft.signedOffFormKeys, ['G-28']);
+  await lawyer.post(petition + '/review').send({ revision: draft.revision, acknowledgedFlagIds: [] }).expect(200);
+  const assembled = await lawyer.get(petition + '/pdf').expect('Content-Type', /pdf/).expect(200);
+  const assembledPdf = await PDFDocument.load(assembled.body);
+  assert.ok(assembledPdf.getPageCount() >= 5, 'assembled package contains the multi-page signed-off G-28');
   const checklist = intake + '/playbook-checklist';
   const selection = { id: 'eb1a_v1', scenario: 'I140_Only' };
   await employee.get(checklist).expect(403);
@@ -305,7 +328,10 @@ test('employee accepts an invitation and submits intake scoped to that matter', 
   await lawyer.put(checklist + '/materials/' + file.body.id).send(assignment).expect(200);
   const review = (await lawyer.get(checklist).expect(200)).body;
   assert.deepEqual(review.selection, selection);
-  assert.deepEqual(review.materials, [{ id: file.body.id, filename: 'fixture.txt', documentId: 'beneficiary_passport' }]);
+  assert.deepEqual(review.materials, [
+    { id: file.body.id, filename: 'applicant-bio.txt', documentId: 'beneficiary_passport' },
+    { id: secondFile.body.id, filename: 'employment-proof.txt', documentId: null },
+  ]);
   assert.equal(review.documents.some((d: { id: string }) => d.id === 'i94_record'), false);
   await lawyer.put(checklist).send({ ...selection, scenario: 'Concurrent_AOS' }).expect(200);
   await lawyer.put(checklist + '/materials/' + file.body.id).send(assignment).expect(409);

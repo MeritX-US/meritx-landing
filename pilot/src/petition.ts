@@ -21,7 +21,7 @@ export interface PetitionDraft {
   exhibitIds: string[];
   overrides: Record<string, string>;
   formReviews: Partial<Record<FormKey, { digest: string; by: string; at: string }>>;
-  packageReview?: { digest: string; by: string; at: string };
+  packageReview?: { digest: string; by: string; at: string; acknowledgedFlagIds?: string[] };
 }
 
 export function factDefinitions(state: PilotState) {
@@ -66,6 +66,12 @@ export function reviewForms(state: PilotState) {
   })])) as Record<FormKey, Array<(typeof FORMS)[FormKey][number] & { value: string; source: string }>>;
 }
 
+export function signedOffFormKeys(state: PilotState): FormKey[] {
+  const draft = petitionDraft(state);
+  const rows = reviewForms(state);
+  return formKeys.filter(key => draft.formReviews[key]?.digest === formDigest(rows[key]));
+}
+
 export const fingerprint = (input: unknown) => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 export const formDigest = (rows: ReturnType<typeof reviewForms>[FormKey]) => fingerprint(rows.map(row => row.value));
 export function packageDigest(state: PilotState) {
@@ -74,6 +80,16 @@ export function packageDigest(state: PilotState) {
     letter: draft.letter, facts: draft.facts, followUps: draft.followUps,
     exhibits: draft.exhibitIds.map(id => state.materials.find(m => m.id === id)),
     playbook: state.playbook, questionnaire: state.questionnaire,
+    analysis: state.playbookAnalysis ? {
+      generatedAt: state.playbookAnalysis.generatedAt,
+      sourceFingerprint: state.playbookAnalysis.sourceFingerprint,
+      riskFlags: state.playbookAnalysis.riskFlags,
+    } : null,
+    forms: formKeys.map(key => ({
+      key,
+      currentDigest: formDigest(reviewForms(state)[key]),
+      signedOff: signedOffFormKeys(state).includes(key),
+    })),
   });
 }
 
@@ -133,7 +149,7 @@ export async function fillForm(key: FormKey, rows: ReturnType<typeof reviewForms
 
 export const packageTypes = new Set(['application/pdf', 'image/png', 'image/jpeg', 'text/plain']);
 
-export async function assemblePetition(letter: string, exhibits: { material: Material; bytes: Buffer }[]) {
+export async function assemblePetition(letter: string, forms: { key: FormKey; bytes: Buffer }[], exhibits: { material: Material; bytes: Buffer }[]) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   function textPages(title: string, text: string) {
@@ -155,8 +171,16 @@ export async function assemblePetition(letter: string, exhibits: { material: Mat
       add(line);
     }
   }
-  textPages('Attorney-reviewed petition package', ['Petition letter', ...exhibits.map(({ material }, i) =>
-    'Exhibit ' + (i + 1) + ' - ' + material.filename)].join('\n'));
+  textPages('Attorney-reviewed petition package', [
+    ...forms.map(({ key }) => 'USCIS Form ' + key + ' (attorney reviewed)'),
+    'Petition letter',
+    ...exhibits.map(({ material }, i) => 'Exhibit ' + String(i + 1).padStart(2, '0') + ' - ' + material.filename),
+  ].join('\n'));
+  for (const { key, bytes } of forms) {
+    textPages('Reviewed USCIS Form ' + key, 'Attorney-signed-off form copy.');
+    const source = await PDFDocument.load(bytes);
+    for (const page of await pdf.copyPages(source, source.getPageIndices())) pdf.addPage(page);
+  }
   const exhibitNumbers = new Map(exhibits.map(({ material }, i) => [material.id, i + 1]));
   const letterWithCitations = letter.replace(/\[([^\]]+)\]\(cite:([a-f0-9-]+)\)/g, (_match, label, id) => {
     const number = exhibitNumbers.get(id);
@@ -165,7 +189,7 @@ export async function assemblePetition(letter: string, exhibits: { material: Mat
   });
   textPages('Petition letter', letterWithCitations);
   for (const [index, { material, bytes }] of exhibits.entries()) {
-    const title = 'Exhibit ' + (index + 1) + ' - ' + material.filename;
+    const title = 'Exhibit ' + String(index + 1).padStart(2, '0') + ' - ' + material.filename;
     if (material.mimeType === 'text/plain') { textPages(title, bytes.toString('utf8')); continue; }
     textPages(title, '');
     if (material.mimeType === 'application/pdf') {

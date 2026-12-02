@@ -6,13 +6,32 @@ import { hasCurrentConsent, type ConsentDocument } from './consent';
 import type { PilotState, Store } from './store';
 import { FORMS } from './formFields';
 import { assemblePetition, factDefinitions, fillForm, fingerprint, formDigest, formKeys, packageDigest,
-  packageTypes, petitionDraft, reviewForms, type FormKey, type PetitionDraft } from './petition';
-import { playbookAnalysisFingerprint } from './playbookAnalysis';
+  packageTypes, petitionDraft, reviewForms, signedOffFormKeys, type FormKey, type PetitionDraft } from './petition';
+import { playbookAnalysisFingerprint, type StoredPlaybookAnalysis } from './playbookAnalysis';
 
 const listOfIds = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= 50 && value.every(id => typeof id === 'string') && new Set(value).size === value.length;
 const sourceDigest = (store: Store) => fingerprint(store.read());
 const draftRevision = (state: PilotState) => fingerprint([packageDigest(state), state.materials]);
+function packageReviewFlags(state: PilotState) {
+  const analysis = state.playbookAnalysis;
+  if (!analysis) return { stale: false, flags: [] as StoredPlaybookAnalysis['riskFlags'] };
+  const stale = analysis.playbookId !== state.playbook?.id || analysis.scenario !== state.playbook?.scenario ||
+    analysis.sourceFingerprint !== playbookAnalysisFingerprint(state, analysis.materialIds, analysis.includeTranscript);
+  return { stale, flags: stale ? [] : analysis.riskFlags };
+}
+function packageGate(state: PilotState, acknowledgedFlagIds: unknown) {
+  const review = packageReviewFlags(state);
+  if (review.stale) return 'Structured analysis is stale. Rerun it before final package sign-off.';
+  if (review.flags.some(flag => flag.action === 'block_petition_assembly'))
+    return 'A blocking playbook flag must be resolved and the analysis rerun before package sign-off.';
+  const required = review.flags.filter(flag => flag.action === 'attorney_review_required').map(flag => flag.id).sort();
+  if (!Array.isArray(acknowledgedFlagIds) || required.some(id => !acknowledgedFlagIds.includes(id)))
+    return required.length ? 'Acknowledge each attorney-review flag before package sign-off.' : null;
+  if (acknowledgedFlagIds.some(id => typeof id !== 'string' || !required.includes(id)))
+    return 'The acknowledgement list contains an unavailable playbook flag.';
+  return null;
+}
 
 export function mountPetition(router: Router, storeFor: (res: Response) => Store, ai: AiClient,
   prompts: NonNullable<AiConfig['prompts']>['petition'],
@@ -23,16 +42,18 @@ export function mountPetition(router: Router, storeFor: (res: Response) => Store
     const state = storeFor(res).read();
     const draft = petitionDraft(state);
     const analysis = state.playbookAnalysis;
-    const analysisCurrent = !!analysis && analysis.playbookId === state.playbook?.id && analysis.scenario === state.playbook?.scenario &&
-      analysis.sourceFingerprint === playbookAnalysisFingerprint(state, analysis.materialIds, analysis.includeTranscript);
+    const reviewFlags = packageReviewFlags(state);
+    const analysisCurrent = !!analysis && !reviewFlags.stale;
     audit(req, 'petition.view');
     res.json({ facts: draft.facts, fields: { ...Object.fromEntries(Object.keys(draft.facts).map(key => [key, key.replaceAll('_', ' ')])), ...factDefinitions(state) },
       followUps: draft.followUps, letter: draft.letter, exhibitIds: draft.exhibitIds,
       materials: state.materials.map(({ id, filename, mimeType }) => ({ id, filename, packageSupported: packageTypes.has(mimeType) })),
       aiAvailable: ai.enabled && !!prompts && hasCurrentConsent(state, consentDocument), revision: draftRevision(state),
-      reviewed: draft.packageReview?.digest === packageDigest(state), formKeys,
+      reviewed: draft.packageReview?.digest === packageDigest(state) &&
+        !packageGate(state, draft.packageReview?.acknowledgedFlagIds ?? []), formKeys,
+      signedOffFormKeys: signedOffFormKeys(state),
       analysisImport: analysisCurrent ? { generatedAt: analysis!.generatedAt, facts: analysis!.facts, followUps: analysis!.followUps } : null,
-      analysisStale: !!analysis && !analysisCurrent });
+      analysisStale: !!analysis && !analysisCurrent, riskFlags: reviewFlags.flags });
   });
 
   router.post('/petition/extract', lawyer, async (req: AuthedRequest, res, next) => {
@@ -247,10 +268,13 @@ export function mountPetition(router: Router, storeFor: (res: Response) => Store
     const state = store.read();
     const draft = petitionDraft(state);
     if (req.body?.revision !== draftRevision(state)) return res.status(409).json({ error: 'Reload the package before review' });
+    const gateError = packageGate(state, req.body?.acknowledgedFlagIds);
+    if (gateError) return res.status(409).json({ error: gateError });
     if (!draft.letter.trim() || draft.exhibitIds.some(id => !state.materials.some(m => m.id === id)))
       return res.status(409).json({ error: 'Save a letter and verify the selected exhibits first' });
     store.update(current => {
-      draft.packageReview = { digest: packageDigest(state), by: req.account!.id, at: new Date().toISOString() };
+      draft.packageReview = { digest: packageDigest(state), by: req.account!.id, at: new Date().toISOString(),
+        acknowledgedFlagIds: req.body?.acknowledgedFlagIds ?? [] };
       current.petition = draft;
     });
     audit(req, 'petition.review');
@@ -263,19 +287,30 @@ export function mountPetition(router: Router, storeFor: (res: Response) => Store
       const state = store.read();
       const draft = petitionDraft(state);
       if (draft.packageReview?.digest !== packageDigest(state)) return res.status(409).json({ error: 'Sign off on the current package first' });
+      const gateError = packageGate(state, draft.packageReview.acknowledgedFlagIds ?? []);
+      if (gateError) return res.status(409).json({ error: gateError });
       let size = 0;
+      const forms = [];
+      for (const key of signedOffFormKeys(state)) {
+        let bytes: Buffer;
+        try { bytes = await fillForm(key, reviewForms(state)[key]); }
+        catch { return res.status(422).json({ error: 'A signed-off USCIS form could not be rendered for the package' }); }
+        size += bytes.length;
+        if (size > 50 * 1024 * 1024) return res.status(413).json({ error: 'The package exceeds the 50 MB export limit' });
+        forms.push({ key, bytes });
+      }
       const exhibits = [];
       for (const id of draft.exhibitIds) {
         const material = state.materials.find(m => m.id === id);
         if (!material || !packageTypes.has(material.mimeType)) return res.status(409).json({ error: 'Exhibit unavailable' });
         size += material.size;
-        if (size > 30 * 1024 * 1024) return res.status(413).json({ error: 'Choose at most 30 MB of exhibits' });
+        if (size > 50 * 1024 * 1024) return res.status(413).json({ error: 'The package exceeds the 50 MB export limit' });
         const bytes = store.getBlob(id);
         if (!bytes?.length) return res.status(409).json({ error: 'Exhibit unavailable' });
         exhibits.push({ material, bytes });
       }
       let pdf;
-      try { pdf = await assemblePetition(draft.letter, exhibits); }
+      try { pdf = await assemblePetition(draft.letter, forms, exhibits); }
       catch { return res.status(422).json({ error: 'A selected exhibit or letter could not be rendered as PDF' }); }
       if (fingerprint(state) !== sourceDigest(store)) return res.status(409).json({ error: 'Matter changed during export' });
       audit(req, 'petition.export');

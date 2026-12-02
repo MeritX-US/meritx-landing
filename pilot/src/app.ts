@@ -418,6 +418,29 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
     res.status(201).json(materialMeta(material));
   });
 
+  intake.put('/materials/filenames', allow('lawyer'), (req: AuthedRequest, res) => {
+    const changes = req.body?.changes;
+    if (!Array.isArray(changes) || !changes.length || changes.length > 100 ||
+        !changes.every((item: any) => item && typeof item.id === 'string' && typeof item.expectedFilename === 'string' && typeof item.filename === 'string') ||
+        new Set(changes.map((item: any) => item.id)).size !== changes.length)
+      return res.status(400).json({ error: 'Provide one to 100 unique file renames' });
+    const target = intakeStore(res);
+    const state = target.read();
+    const normalized = changes.map((item: { id: string; expectedFilename: string; filename: string }) => {
+      const filename = path.basename(item.filename.trim()).replace(/[^\w.\- ()]/g, '_').slice(0, 200);
+      return { ...item, filename };
+    });
+    if (normalized.some(item => !item.filename || item.filename === '.' || item.filename === '..'))
+      return res.status(400).json({ error: 'Each new filename must contain a valid name' });
+    const stale = normalized.some(item => state.materials.find(material => material.id === item.id)?.filename !== item.expectedFilename);
+    if (stale) return res.status(409).json({ error: 'A file changed while renames were being edited. Reload the file list.' });
+    target.update(current => {
+      for (const item of normalized) current.materials.find(material => material.id === item.id)!.filename = item.filename;
+    });
+    audit(req, 'material.rename.batch', 'ok', 'count=' + normalized.length);
+    res.json({ renamed: normalized.map(({ id, filename }) => ({ id, filename })) });
+  });
+
   /** Owner (employee) or lawyer only. 404 (not 403) for others so ids can't be probed. */
   function findVisibleMaterial(req: AuthedRequest, selectedStore: Store = store) {
     const s = selectedStore.read();

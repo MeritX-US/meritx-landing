@@ -353,16 +353,34 @@
 
   function materialsTable(list, lawyer, base = '/api') {
     if (!list.length) return el('p', { class: 'muted' }, 'No materials uploaded.');
-    const columns = lawyer ? ['File', 'Uploaded', 'Category', 'Download'] : ['File', 'Uploaded', 'Download'];
-    const rows = list.map((m) => el('tr', {},
-        el('td', {}, m.filename), el('td', {}, new Date(m.uploadedAt).toLocaleString()),
+    const filenameEdits = new Map();
+    const columns = lawyer ? ['File name', 'Uploaded', 'Category', 'Download'] : ['File', 'Uploaded', 'Download'];
+    const rows = list.map((m) => {
+      const filename = lawyer ? el('input', { 'aria-label': `File name for ${m.filename}`, maxlength: 200, value: m.filename }) : m.filename;
+      if (lawyer) filenameEdits.set(m.id, { material: m, input: filename, original: m.filename });
+      return el('tr', {},
+        el('td', {}, filename), el('td', {}, new Date(m.uploadedAt).toLocaleString()),
         lawyer ? [el('td', {}, el('input', { 'aria-label': `Category for ${m.filename}`, value: m.category || '', onchange: (e) => api('PUT', `/api/materials/${m.id}/category`, { category: e.target.value }) }))] : [],
         el('td', {}, el('button', { type: 'button', 'aria-label': 'Download ' + m.filename, onclick: async () => {
           // short-lived signed URL, bound to this session
           const { url } = await api('POST', `${base}/materials/${m.id}/download-url`); window.location.assign(url);
-        } }, 'Download'))));
-    return el('div', { class: 'table-scroll' }, el('table', {},
-      el('thead', {}, el('tr', {}, columns.map(column => el('th', { scope: 'col' }, column)))), el('tbody', {}, rows)));
+        } }, 'Download')));
+    });
+    const table = el('table', {}, el('thead', {}, el('tr', {}, columns.map(column => el('th', { scope: 'col' }, column)))), el('tbody', {}, rows));
+    if (!lawyer) return el('div', { class: 'table-scroll' }, table);
+    const feedback = el('p', { role: 'status' });
+    const save = taskButton('Save changed file names', async () => {
+      const changes = [...filenameEdits].flatMap(([id, row]) => row.input.value.trim() !== row.original
+        ? [{ id, expectedFilename: row.original, filename: row.input.value.trim() }] : []);
+      if (!changes.length) throw new Error('Change at least one filename first.');
+      const result = await api('PUT', base + '/materials/filenames', { changes });
+      for (const renamed of result.renamed) {
+        const row = filenameEdits.get(renamed.id);
+        if (row) { row.original = renamed.filename; row.material.filename = renamed.filename; row.input.value = renamed.filename; }
+      }
+      feedback.textContent = `${result.renamed.length} filename${result.renamed.length === 1 ? '' : 's'} updated.`;
+    }, feedback);
+    return el('div', {}, el('div', { class: 'table-scroll' }, table), save, feedback);
   }
   function uploadForm(after, base = '/api') {
     const input = el('input', { type: 'file', 'aria-label': 'File to upload' });
@@ -449,18 +467,33 @@
         }
         analysisCard.append(analysisStatus);
         if (analysis && analysisCurrent) {
-          analysisCard.append(el('h5', {}, 'Readiness scores'), el('dl', { class: 'analysis-scores' },
-            Object.entries(analysis.scores).map(([id, value]) => el('div', {}, el('dt', {}, id.replace(/[A-Z]/g, letter => ' ' + letter).replace(/^./, letter => letter.toUpperCase())),
-              el('dd', {}, (value.score === null ? 'Not scored' : value.score + '/100') + ' · ' + value.reasoning)))));
+          const scoreRows = Object.entries(analysis.scores).map(([id, value]) => el('div', {},
+            el('dt', {}, id.replace(/[A-Z]/g, letter => ' ' + letter).replace(/^./, letter => letter.toUpperCase())),
+            el('dd', {}, value.score === null ? 'Not scored' : value.score + '/100',
+              el('span', { class: 'muted' }, ' · ' + (value.basis === 'playbook_rule' ? 'Playbook rule' : 'AI estimate')),
+              ' · ' + value.reasoning)));
+          analysisCard.append(el('h5', {}, 'Readiness scores'), el('dl', { class: 'analysis-scores' }, scoreRows));
           if (analysis && analysisCurrent && analysis.riskFlags.length) analysisCard.append(el('h5', {}, 'Attorney review flags'),
-            el('ul', {}, analysis.riskFlags.map(flag => el('li', {}, el('strong', {}, flag.severity + ': ' + flag.label), ' — ', flag.message))));
+            el('ul', {}, analysis.riskFlags.map(flag => {
+              const sources = [
+                ...(flag.sourceFactIds || []).map(id => 'Fact: ' + id.replaceAll('_', ' ')),
+                ...(flag.sourceEvidenceIds || []).map(id => 'Evidence category: ' + id.replaceAll('_', ' ')),
+                ...(flag.answerIds || []).map(id => 'Questionnaire: ' + id),
+                ...(flag.materialIds || []).map(id => materials.find(material => material.id === id)?.filename || 'Selected file'),
+              ];
+              return el('li', {}, el('strong', {}, flag.severity + ' · ' + (flag.basis === 'ai_signal' ? 'AI signal: ' : 'Rule: ') + flag.label), ' — ', flag.message,
+                sources.length ? el('div', { class: 'muted' }, 'Triggered by: ' + sources.join(', ')) : '');
+            })));
           if (analysis && analysisCurrent && analysis.evidence.length) analysisCard.append(el('h5', {}, 'Evidence map'), el('ul', {}, analysis.evidence.map(item =>
             el('li', {}, item.category + ' · ' + item.type + ' · ' + item.strength + ' · ' +
               item.materialIds.map(id => materials.find(material => material.id === id)?.filename || 'Selected file').join(', ')))));
-          if (analysis && analysisCurrent && Object.keys(analysis.facts).length) analysisCard.append(el('details', {}, el('summary', {}, 'Extracted facts and sources'),
-            el('ul', {}, Object.entries(analysis.facts).map(([id, fact]) => el('li', {}, el('strong', {}, id.replaceAll('_', ' ') + ': '),
+          if (analysis && analysisCurrent && Object.keys(analysis.facts).length) {
+            const factRows = Object.entries(analysis.facts).map(([id, fact]) => el('li', {}, el('strong', {}, id.replaceAll('_', ' ') + ': '),
               typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value), ' · ', fact.confidence, ' · ',
-              [...fact.materialIds.map(source => materials.find(material => material.id === source)?.filename || 'Selected file'), ...fact.answerIds.map(source => 'Questionnaire: ' + source)].join(', ')))));
+              [...fact.materialIds.map(source => materials.find(material => material.id === source)?.filename || 'Selected file'),
+                ...fact.answerIds.map(source => 'Questionnaire: ' + source)].join(', ')));
+            analysisCard.append(el('details', {}, el('summary', {}, 'Extracted facts and sources'), el('ul', {}, factRows)));
+          }
           if (analysis && analysisCurrent && analysis.followUps.length) analysisCard.append(el('h5', {}, 'Follow-up questions'), el('ul', {}, analysis.followUps.map(item =>
             el('li', {}, el('strong', {}, item.priority.toUpperCase() + ': '), item.question, item.reason ? ' — ' + item.reason : ''))));
           if (analysis && analysisCurrent && analysis.timelineConflict.detected) analysisCard.append(el('p', { class: 'notice' },
@@ -654,7 +687,11 @@
         }));
       }
       const exhibits = choices('Exhibits in the package', draft.materials.filter(m => m.packageSupported), draft.exhibitIds);
-      panel.append(el('details', {}, el('summary', {}, 'Facts and sources'),
+      const includedForms = draft.signedOffFormKeys || [];
+      panel.append(el('p', { class: 'muted' }, includedForms.length
+        ? 'The final PDF will include currently signed-off forms: ' + includedForms.join(', ') + '. Forms edited after sign-off are excluded until reviewed again.'
+        : 'No USCIS forms are currently signed off. The final PDF will include the petition letter and selected exhibits.'),
+        el('details', {}, el('summary', {}, 'Facts and sources'),
         el('p', { class: 'muted' }, 'Choose a source for each fact you enter.'),
         factInputs.map(row => row.box)),
         el('label', {}, 'Follow-up questions, one per line', followUps),
@@ -690,9 +727,22 @@
       }
       const initialEdits = JSON.stringify(edits());
       panel.append(action('Save petition draft', async () => { await api('PUT', url, edits()); await reload(); }));
+      const blockingFlags = (draft.riskFlags || []).filter(flag => flag.action === 'block_petition_assembly');
+      const reviewFlags = (draft.riskFlags || []).filter(flag => flag.action === 'attorney_review_required');
+      if (draft.analysisStale) panel.append(el('p', { class: 'notice' }, 'Structured analysis is stale. Rerun it before signing off on the package.'));
+      if (blockingFlags.length) panel.append(el('div', { class: 'notice' },
+        el('strong', {}, 'Package sign-off is blocked'), el('ul', {}, blockingFlags.map(flag => el('li', {}, flag.label + ' — ' + flag.message)))));
+      const acknowledgements = reviewFlags.map(flag => {
+        const checkbox = el('input', { type: 'checkbox' });
+        return { id: flag.id, checkbox, row: el('label', {}, checkbox, ' I reviewed ', flag.label, ': ', flag.message) };
+      });
+      if (acknowledgements.length) panel.append(el('fieldset', {}, el('legend', {}, 'Required attorney review'), acknowledgements.map(item => item.row)));
       if (draft.letter.trim()) panel.append(action('Sign off on saved package', async () => {
+        if (blockingFlags.length) throw new Error('Resolve the blocking playbook flags and rerun the analysis before package sign-off.');
+        if (acknowledgements.some(item => !item.checkbox.checked)) throw new Error('Acknowledge each attorney-review flag before package sign-off.');
         if (JSON.stringify(edits()) !== initialEdits) throw new Error('Save your package edits before signing off.');
-        await api('POST', url + '/review', { revision: draft.revision }); await reload();
+        await api('POST', url + '/review', { revision: draft.revision,
+          acknowledgedFlagIds: acknowledgements.filter(item => item.checkbox.checked).map(item => item.id) }); await reload();
       }));
       if (draft.reviewed) panel.append(el('a', { href: url + '/pdf' }, 'Download reviewed package PDF'));
 
@@ -876,6 +926,35 @@
         const recordings = data.materials.filter(file => file.mimeType.startsWith('audio/'));
         const audio = el('select', {}, el('option', { value: '' }, 'Select a recording'),
           recordings.map(file => el('option', { value: file.id }, file.filename)));
+        audio.value = recordings.some(file => file.id === data.consultation?.transcriptAudioId) ? data.consultation.transcriptAudioId : '';
+        const player = el('audio', { controls: true, preload: 'metadata' });
+        const segmentList = el('ol', { class: 'transcript-segments' });
+        let transcriptSegments = data.consultation?.transcriptSegments || [];
+        const showSegments = () => {
+          segmentList.replaceChildren(...transcriptSegments.map(segment => {
+            const jump = button((segment.speaker ? segment.speaker + ': ' : '') + segment.text + ' (' +
+              Math.floor(segment.startMs / 60000) + ':' + String(Math.floor(segment.startMs / 1000) % 60).padStart(2, '0') + ')', async () => {
+              player.currentTime = segment.startMs / 1000;
+              try { await player.play(); } catch { /* Playback can require a direct user gesture. */ }
+            });
+            return el('li', {}, jump);
+          }));
+          segmentList.hidden = !transcriptSegments.length;
+        };
+        const loadRecording = () => {
+          player.removeAttribute('src');
+          if (audio.value) {
+            player.src = url + '/audio/' + encodeURIComponent(audio.value);
+            player.load();
+          }
+          if (audio.value !== data.consultation?.transcriptAudioId) {
+            transcriptSegments = [];
+            showSegments();
+          }
+        };
+        audio.addEventListener('change', loadRecording);
+        loadRecording();
+        showSegments();
         const consultation = el('details', {}, el('summary', {}, 'Consultation'),
           el('label', {}, 'Upload MP3 or WAV', audioFile), button('Save recording to case', async () => {
             if (!audioFile.files[0]) throw new Error('Select a recording.');
@@ -886,18 +965,25 @@
             audio.value = uploaded.id;
             audioFile.value = '';
             refreshChecklist();
-          }), el('label', {}, 'Saved recording', audio),
+          }), el('label', {}, 'Saved recording', audio), player,
+          el('p', { class: 'muted' }, 'Transcript timestamps are approximate utterance positions; review them against the recording.'), segmentList,
           el('label', {}, 'Transcript', transcript), el('label', {}, 'Summary', summary),
           button('Save consultation notes', async () => {
-            const response = await api('PUT', url + '/consultation', { revision: data.revision, transcript: transcript.value, summary: summary.value });
+            const response = await api('PUT', url + '/consultation', { revision: data.revision, transcript: transcript.value, summary: summary.value,
+              transcriptAudioId: audio.value || undefined, transcriptSegments });
             data.revision = response.revision;
+            data.consultation = { transcript: transcript.value, summary: summary.value, transcriptAudioId: audio.value, transcriptSegments };
             feedback.textContent = 'Consultation notes saved.';
           }));
+        transcript.addEventListener('input', () => { transcriptSegments = []; showSegments(); });
         if (data.ai && data.consent) {
           if (data.audioAndSearch) consultation.append(button('Transcribe recording', async () => {
             if (!audio.value) throw new Error('Select a recording.');
             const result = await ai('transcribe', { materialIds: [audio.value] });
             transcript.value = result.text;
+            transcriptSegments = result.segments || [];
+            data.consultation = { ...data.consultation, transcriptAudioId: audio.value };
+            showSegments();
           }));
           consultation.append(button('Summarize transcript', async () => {
             if (!transcript.value.trim()) throw new Error('Provide a transcript.');
@@ -988,12 +1074,18 @@
         if (data.ai && data.audioAndSearch) {
           const topic = el('input', { maxlength: 2000 });
           const output = el('div');
+          let researchResult;
           panel.append(el('details', {}, el('summary', {}, 'Public research'),
             el('label', {}, 'Public topic (exclude private case details)', topic),
             button('Search public sources', async () => {
-              const result = await ai('research', { text: topic.value });
-              output.replaceChildren(el('pre', {}, result.text), el('ul', {}, result.sources.map(source =>
+              researchResult = await ai('research', { text: topic.value });
+              output.replaceChildren(el('pre', {}, researchResult.text), el('ul', {}, researchResult.sources.map(source =>
                 el('li', {}, el('a', { href: source.url, target: '_blank', rel: 'noopener noreferrer' }, source.title)))));
+              output.append(button('Save sourced report to case files', async () => {
+                const saved = await api('POST', url + '/research-report', { topic: topic.value, text: researchResult.text, sources: researchResult.sources });
+                output.append(el('p', { role: 'status' }, 'Saved ' + saved.filename + ' to case files.'));
+                refreshChecklist();
+              }));
             }), output));
         }
       } catch (error) { feedback.textContent = error.message; }
