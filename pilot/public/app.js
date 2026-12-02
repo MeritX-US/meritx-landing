@@ -51,6 +51,28 @@
     return button;
   }
 
+  function autoRefreshWhenIdle(region, refresh) {
+    let stopped = false;
+    let refreshing = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    const check = () => {
+      if (!region.isConnected) return stop();
+      if (refreshing || document.hidden || region.contains(document.activeElement)) return;
+      refreshing = true;
+      Promise.resolve(refresh()).finally(() => { refreshing = false; });
+    };
+    const onVisibility = () => {
+      if (!document.hidden) check();
+    };
+    const timer = setInterval(check, 20000);
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
   function consentPanel(base, consent, refresh) {
     const panel = el('section', { class: 'card' }, el('h3', {}, 'Case consent'));
     const document = consent.document;
@@ -1161,9 +1183,17 @@
     const list = el('div', { class: 'case-list' });
     const feedback = el('p', { role: 'status' });
     const taskOrder = Object.keys(employeeTasks);
-    async function update() {
+    let snapshot = '';
+    async function update(automatic = false) {
       const rows = await api('GET', '/api/matter-invitations');
       rows.sort((a, b) => taskOrder.indexOf(a.task) - taskOrder.indexOf(b.task));
+      const nextSnapshot = JSON.stringify(rows);
+      if (nextSnapshot === snapshot) {
+        if (!automatic) feedback.textContent = 'Cases are up to date.';
+        return;
+      }
+      const changed = !!snapshot;
+      snapshot = nextSnapshot;
       list.replaceChildren(...(rows.length ? rows.map(row => {
         const pending = row.task !== 'questionnaire_submitted' && row.task !== 'closed';
         const [button, message] = employeeTasks[row.task];
@@ -1176,13 +1206,15 @@
           }, rowFeedback, { 'aria-label': button + ' for ' + row.label, ...(pending ? { class: 'button-primary' } : {}) }), rowFeedback);
       }) : [el('h3', {}, 'No case invitations yet'),
         el('p', { class: 'muted' }, 'When your attorney invites you, the case will appear here.')]));
+      if (automatic && changed) feedback.textContent = 'New case activity loaded.';
     }
     const refresh = taskButton('Refresh cases', async () => {
       await update();
-      feedback.textContent = 'Cases refreshed.';
+      feedback.textContent ||= 'Cases refreshed.';
     }, feedback);
     container.append(refresh, feedback, list);
     try { await update(); } catch (error) { feedback.textContent = error.message; }
+    autoRefreshWhenIdle(list, () => update(true).catch(error => { feedback.textContent = error.message; }));
     if (trialTarget) {
       const card = Array.from(list.children).find(item => item.dataset.caseId === trialTarget.matterId);
       const button = card?.querySelector('button');
@@ -1239,9 +1271,17 @@
     }
     const cancel = el('button', { type: 'button', onclick: closeForm }, 'Cancel');
     const endpoint = '/api/enterprise/requests';
-    async function update() {
+    let snapshot = '';
+    async function update(automatic = false) {
       const rows = await api('GET', endpoint);
       rows.sort((a, b) => Number(b.next === 'HR') - Number(a.next === 'HR'));
+      const nextSnapshot = JSON.stringify(rows);
+      if (nextSnapshot === snapshot) {
+        if (!automatic) feedback.textContent = 'Case progress is up to date.';
+        return;
+      }
+      const changed = !!snapshot;
+      snapshot = nextSnapshot;
       list.replaceChildren(...(rows.length ? rows.map(row => {
         const [stage, task] = enterpriseStages[row.stage];
         const body = el('article', { class: 'enterprise-request', 'data-case-id': row.id, tabindex: '-1' },
@@ -1258,6 +1298,7 @@
         } }, 'Revise request'));
         return body;
       }) : [el('p', { class: 'muted' }, 'No cases yet. Start a case to send a request to your law firm.')]));
+      if (changed) feedback.textContent = automatic ? 'New case activity loaded.' : 'Case progress refreshed.';
     }
     panel.append(title, el('p', { class: 'muted' }, me.guidedTrial ? 'A fictional employee is ready for this trial. Add a short request for the law firm.' :
       'Send the employee’s work email and a short request to the law firm.'),
@@ -1280,6 +1321,7 @@
     } }, 'Refresh progress');
     requests.append(refresh, list);
     await update();
+    autoRefreshWhenIdle(requests, () => update(true).catch(error => { feedback.textContent = error.message; }));
     if (trialTarget?.step === 'hr_request') edit();
     if (trialTarget?.matterId) {
       const card = Array.from(list.children).find(item => item.dataset.caseId === trialTarget.matterId);
@@ -1295,11 +1337,11 @@
       me.originalCaseAccess !== false ? el('button', { type: 'button', onclick: () => render(me, true) }, 'Open original case') : ''), panel);
     panel.append(el('h2', {}, 'Cases and requests'), error);
     try {
-      const rows = await api('GET', '/api/draft-matters');
+      let rows = await api('GET', '/api/draft-matters');
+      rows.sort((a, b) => Number(b.request?.decision === 'pending') - Number(a.request?.decision === 'pending'));
       const targetRow = rows.find(row => row.id === matterId);
       if (targetRow && ['attorney_documents', 'attorney_review'].includes(trialTarget))
         return openIntake(me, targetRow, trialTarget);
-      rows.sort((a, b) => Number(b.request?.decision === 'pending') - Number(a.request?.decision === 'pending'));
       const queue = el('p', { class: 'muted' });
       function showQueue() {
         const pending = rows.filter(row => row.request?.decision === 'pending').length;
@@ -1406,6 +1448,21 @@
         finally { create.disabled = false; }
       } }, el('label', {}, 'Internal case reference', ref), create);
       panel.append(edit, actions, el('details', {}, el('summary', {}, 'Start a case without an HR request'), createForm));
+      const refreshCases = async () => {
+        const selected = rows.find(row => row.id === select.value);
+        if (ref.value.trim() || actions.querySelector('textarea')?.value.trim() ||
+          (selected && status.value !== selected.status) || actions.querySelector('form select')?.value) return;
+        const latest = await api('GET', '/api/draft-matters');
+        latest.sort((a, b) => Number(b.request?.decision === 'pending') - Number(a.request?.decision === 'pending'));
+        if (JSON.stringify(latest) === JSON.stringify(rows)) return;
+        rows.splice(0, rows.length, ...latest);
+        select.replaceChildren(...rows.map(row => el('option', { value: row.id }, optionLabel(row))));
+        select.value = rows.some(row => row.id === selected?.id) ? selected.id : (rows[0]?.id || '');
+        showQueue();
+        showSelected();
+        error.textContent = 'New case activity loaded.';
+      };
+      autoRefreshWhenIdle(panel, () => refreshCases().catch(e => { error.textContent = e.message; }));
       if (trialTarget === 'attorney_accept') actions.querySelector('button')?.focus();
       if (trialTarget === 'attorney_invite') actions.querySelector('select')?.focus();
       if (me.workspaces?.length) $('#view').append(el('nav', { class: 'card', 'aria-label': 'Other case workspaces' },
