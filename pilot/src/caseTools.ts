@@ -11,11 +11,12 @@ export interface CasePlaybook {
   scenarios: Record<string, string>;
   documents: ChecklistDocument[];
   facts?: Record<string, string>;
+  requiredFacts?: Record<string, string[]>;
   rules?: Record<string, unknown>;
 }
 export interface CaseToolsState {
   playbooks?: CasePlaybook[];
-  consultation?: { transcript: string; summary: string };
+  consultation?: { transcript: string; summary: string; transcriptAudioId?: string; transcriptSegments?: { startMs: number; endMs: number; speaker?: string; text: string }[] };
   calls?: { id: string; startedAt: string; sid?: string; materialId?: string }[];
 }
 
@@ -33,9 +34,20 @@ const builtInPlaybooks: CasePlaybook[] = defaultDefinitions.map(definition => ({
       ...(document.conditional ? { conditional: true, conditionFact: document.condition_fact } : {}),
     }))),
   facts: Object.fromEntries(definition.required_facts.map(fact => [fact.id, fact.label])),
+  requiredFacts: Object.fromEntries(Object.keys(definition.scenarios).map(scenario => [scenario,
+    definition.required_facts.filter(fact => fact.required && (!fact.applies_to?.length || fact.applies_to.includes(scenario))).map(fact => fact.id),
+  ])),
   rules: {
     evidence_map: definition.evidence_map,
-    escalation_flags: definition.escalation_flags,
+    escalation_flags: (definition.escalation_flags as Record<string, any>[]).filter(flag => typeof flag.id === 'string' && flag.trigger),
+    ai_signal_flags: (definition.escalation_flags as Record<string, any>[]).filter(flag => typeof flag.flag_id === 'string').map(flag => ({
+      id: flag.flag_id,
+      label: String(flag.flag_id).replaceAll('_', ' ').replace(/\b\w/g, (letter: string) => letter.toUpperCase()),
+      severity: flag.risk_level,
+      action: 'attorney_review_required',
+      keywords: flag.keywords ?? [],
+      message: 'AI suggested this playbook signal from case sources. Attorney review is required before package sign-off.',
+    })),
     scoring: definition.scoring,
     refinement_guidelines: definition.refinement_guidelines,
   },
@@ -58,6 +70,10 @@ export function validPlaybook(value: unknown): value is CasePlaybook {
   if (!isObject(value) || typeof value.id !== 'string' || !safeKey(value.id) || !isLabel(value.caseType) ||
       !labels(value.scenarios) || !Object.keys(value.scenarios as object).length ||
       (value.facts !== undefined && !labels(value.facts)) ||
+      (value.requiredFacts !== undefined && (!isObject(value.requiredFacts) || Object.keys(value.requiredFacts).length > 100 ||
+        !Object.entries(value.requiredFacts).every(([scenario, ids]) => Object.hasOwn(value.scenarios as object, scenario) &&
+          Array.isArray(ids) && ids.length <= 100 && ids.every(id => typeof id === 'string' && safeKey(id) &&
+            !!(value.facts as Record<string, string> | undefined)?.[id])))) ||
       (value.rules !== undefined && (!isObject(value.rules) || JSON.stringify(value.rules).length > 60000)) ||
       !Array.isArray(value.documents) || value.documents.length > 100) return false;
   const ids = new Set();

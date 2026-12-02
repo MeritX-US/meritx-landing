@@ -173,14 +173,35 @@ test('case tools use selected files, keep AI suggestions unsaved, and require gr
   assert.equal((await lawyer.get('/api/playbook-checklist')).body.materials[0].documentId, null);
   const recording = await lawyer.post(tools + '/audio').attach('audio', Buffer.from('RIFF0000WAVE'), 'synthetic.wav').expect(201);
   output('Synthetic transcript');
-  await lawyer.post(tools + '/ai/transcribe').send({ materialIds: [recording.body.id] }).expect(200);
+  const plainTranscript = await lawyer.post(tools + '/ai/transcribe').send({ materialIds: [recording.body.id] }).expect(200);
+  assert.equal(plainTranscript.body.text, 'Synthetic transcript');
+  assert.deepEqual(plainTranscript.body.segments, []);
   assert.equal(calls.at(-1)?.body.contents[0].parts[0].inline_data.mime_type, 'audio/wav');
   assert.equal((await lawyer.get(tools)).body.consultation, undefined);
+  output({ transcript: 'Hello there.', segments: [{ startMs: 1200, endMs: 2400, speaker: 'Speaker 1', text: 'Hello there.' }] });
+  const timed = await lawyer.post(tools + '/ai/transcribe').send({ materialIds: [recording.body.id] }).expect(200);
+  assert.equal(timed.body.segments[0].startMs, 1200);
+  const latest = (await lawyer.get(tools)).body;
+  await lawyer.put(tools + '/consultation').send({ revision: latest.revision, transcript: timed.body.text, summary: '',
+    transcriptAudioId: recording.body.id, transcriptSegments: timed.body.segments }).expect(200);
+  assert.equal((await lawyer.get(tools)).body.consultation.transcriptSegments[0].endMs, 2400);
+  const audioPlayback = await lawyer.get(tools + '/audio/' + recording.body.id).expect(200);
+  assert.match(audioPlayback.headers['content-type'], /audio\/wav/);
+  await employee.get(tools + '/audio/' + recording.body.id).expect(403);
   await lawyer.post(tools + '/ai/research').send({ text: 'Synthetic public topic' }).expect(502);
   reply.candidates[0].groundingMetadata = { groundingChunks: [{ web: { uri: 'https://public.example.test', title: 'Source' } }] };
   const research = await lawyer.post(tools + '/ai/research').send({ text: 'Synthetic public topic' }).expect(200);
   assert.deepEqual(research.body.sources, [{ url: 'https://public.example.test', title: 'Source' }]);
   assert.deepEqual(calls.at(-1)?.body.tools, [{ google_search: {} }]);
+  const savedReport = await lawyer.post(tools + '/research-report').send({ topic: 'Synthetic public topic', text: research.body.text,
+    sources: research.body.sources }).expect(201);
+  const savedMaterial = (await lawyer.get('/api/playbook-checklist')).body.materials.find((material: { id: string }) => material.id === savedReport.body.id);
+  assert.equal(savedMaterial.filename, savedReport.body.filename);
+  const signed = await lawyer.post('/api/materials/' + savedReport.body.id + '/download-url').expect(200);
+  const report = await lawyer.get(signed.body.url).expect(200);
+  assert.match(report.text, /MERITX PUBLIC RESEARCH REPORT/);
+  assert.match(report.text, /https:\/\/public\.example\.test/);
+  await lawyer.post(tools + '/research-report').send({ topic: 'topic', text: 'result', sources: [{ title: 'bad', url: 'javascript:alert(1)' }] }).expect(400);
   output({ ...book, caseType: 'Suggested name' });
   await lawyer.post(tools + '/ai/copilot').send({ playbook: book, instruction: 'Rename the case type' }).expect(200);
   assert.notEqual((await lawyer.get(tools)).body.playbooks.find((entry: { id: string }) => entry.id === book.id).caseType, 'Suggested name');
