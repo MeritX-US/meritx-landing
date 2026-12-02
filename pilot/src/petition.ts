@@ -4,7 +4,6 @@ import path from 'path';
 import { PDFCheckBox, PDFDocument, PDFDropdown, StandardFonts, PageSizes } from 'pdf-lib';
 import { AUTOFILL_FIELD_SEMANTIC_MAP, FORMS } from './formFields';
 import type { Material, PilotState } from './store';
-import factCatalog from './playbookFacts.json';
 import { casePlaybooks } from './caseTools';
 
 const identity: Record<string, string> = {
@@ -16,7 +15,7 @@ const identity: Record<string, string> = {
 export const formKeys = Object.keys(FORMS) as (keyof typeof FORMS)[];
 export type FormKey = keyof typeof FORMS;
 export interface PetitionDraft {
-  facts: Record<string, { value: string; source: string }>;
+  facts: Record<string, { value: string; source: string; sourceIds?: string[] }>;
   followUps: string[];
   letter: string;
   exhibitIds: string[];
@@ -28,7 +27,7 @@ export interface PetitionDraft {
 export function factDefinitions(state: PilotState) {
   const common = Object.fromEntries(Object.values(identity).map(key => [key, key.replaceAll('_', ' ')]));
   const selected = casePlaybooks(state).find(book => book.id === state.playbook?.id);
-  return { ...common, ...(selected?.facts ?? (factCatalog as Record<string, Record<string, string>>)[state.playbook?.id ?? 'general_intake_v1']) };
+  return { ...common, ...(selected?.facts ?? {}) };
 }
 
 export function petitionDraft(state: PilotState): PetitionDraft {
@@ -52,7 +51,14 @@ export function reviewForms(state: PilotState) {
     if (!value && Object.hasOwn(draft.overrides, field.fieldId)) {
       value = { value: draft.overrides[field.fieldId], source: 'Attorney edit' };
     }
-    if (!value && fact) value = fact;
+    if (!value && fact) {
+      const citations = (fact.sourceIds ?? []).map(source => {
+        if (source.startsWith('answer:')) return 'Questionnaire: ' + source.slice('answer:'.length);
+        if (source === 'consultation') return 'Consultation transcript';
+        return state.materials.find(material => material.id === source)?.filename ?? 'Case material';
+      });
+      value = { value: fact.value, source: [fact.source, ...citations].filter(Boolean).join(' · ') };
+    }
     if (!value && answer) value = { value: answer, source: 'Questionnaire answer' };
     const derived = caseType ? field.caseTypeMap?.[caseType] : undefined;
     if (!value && derived) value = { value: derived, source: 'Selected playbook' };

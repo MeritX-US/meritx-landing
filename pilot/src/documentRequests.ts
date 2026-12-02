@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type { Response, Router } from 'express';
 import { allow, type AuthedRequest } from './auth';
 import { casePlaybooks } from './caseTools';
+import { playbookAnalysisFingerprint } from './playbookAnalysis';
 import { hasCurrentConsent, type ConsentDocument } from './consent';
 import type { DocumentRequest, Store } from './store';
 
@@ -30,7 +31,11 @@ export function mountDocumentRequests(router: Router, storeFor: (res: Response) 
       const document = playbook?.documents.find(item =>
         item.id === checklistItem.documentId && item.scenarios.includes(selection.scenario));
       if (!document) return res.status(400).json({ error: 'Select an item from the current checklist' });
-      if (state.materials.some(file => file.checklistDocuments?.[selection.id] === document.id))
+      const analysis = state.playbookAnalysis;
+      const analysisCurrent = !!analysis && analysis.playbookId === selection.id && analysis.scenario === selection.scenario &&
+        analysis.sourceFingerprint === playbookAnalysisFingerprint(state, analysis.materialIds, analysis.includeTranscript);
+      const needsSupplementation = analysisCurrent && analysis!.documents.some(item => item.id === document.id && item.status === 'needs_supplementation');
+      if (!needsSupplementation && state.materials.some(file => file.checklistDocuments?.[selection.id] === document.id))
         return res.status(409).json({ error: 'This checklist item already has a linked file' });
       if (state.documentRequests?.some(request => ['requested', 'submitted', 'returned'].includes(request.status) &&
           request.checklistItem?.playbookId === selection.id && request.checklistItem.documentId === document.id))

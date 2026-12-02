@@ -390,7 +390,8 @@
     const feedback = el('p', { role: 'status' });
     panel.append(feedback);
     try {
-      const { catalog, selection, documents, materials, classifyAvailable, openRequests = [], closed } = await api('GET', url);
+      const { catalog, selection, documents, materials, classifyAvailable, openRequests = [], closed,
+        analysis, analysisCurrent, analysisAvailable, hasTranscript } = await api('GET', url);
       const playbook = el('select', { required: '' }, el('option', { value: '' }, 'Select a playbook'),
         catalog.map(p => el('option', { value: p.id }, p.caseType === 'unknown' ? 'General intake' : p.caseType)));
       const scenario = el('select', { required: '' });
@@ -415,7 +416,62 @@
       } }, el('label', {}, 'Playbook', playbook), el('label', {}, 'Scenario', scenario), save));
       if (!selection || !documents.length) return;
 
-      const outstanding = documents.filter(d => d.required && !materials.some(m => m.documentId === d.id)).length;
+      if (analysisAvailable || analysis) {
+        const analysisCard = el('section', { class: 'analysis-card', 'aria-label': 'Structured case analysis' },
+          el('h4', {}, 'Structured case analysis'));
+        const analysisStatus = el('p', { class: 'muted', role: 'status' });
+        if (analysis && !analysisCurrent) analysisStatus.textContent = 'Case inputs changed since this analysis. Rerun it before using its findings.';
+        else if (analysis) analysisStatus.textContent = 'AI-supported attorney draft · Generated ' + new Date(analysis.generatedAt).toLocaleString();
+        if (analysisAvailable) {
+          const choices = materials.filter(material => material.analyzable).map(material => {
+            const checked = el('input', { type: 'checkbox', checked: '' });
+            return { id: material.id, checked, row: el('label', {}, checked, ' ', material.filename) };
+          });
+          const withTranscript = el('input', { type: 'checkbox', ...(hasTranscript ? { checked: '' } : {}), disabled: !hasTranscript });
+          const run = el('button', { type: 'button', class: 'button-primary', onclick: async () => {
+            run.disabled = true;
+            analysisStatus.textContent = 'Analyzing selected case materials…';
+            try {
+              await api('POST', base + '/playbook-analysis', {
+                materialIds: choices.filter(choice => choice.checked.checked).map(choice => choice.id),
+                includeTranscript: withTranscript.checked,
+              });
+              await renderPlaybookChecklist(panel, base, requestItem);
+            } catch (error) { analysisStatus.textContent = error.message; }
+            finally { run.disabled = false; }
+          } }, 'Run structured analysis');
+          analysisCard.append(el('p', { class: 'muted' }, 'Reviews selected files and questionnaire answers against this playbook. Results are a draft for attorney review.'),
+            el('fieldset', {}, el('legend', {}, 'Files to include'), choices.map(choice => choice.row),
+              el('label', {}, withTranscript, ' Include saved consultation transcript')),
+            run);
+        } else if (!analysis) {
+          analysisStatus.textContent = 'Structured analysis is unavailable until the attorney has current case consent and a verified AI provider is configured.';
+        }
+        analysisCard.append(analysisStatus);
+        if (analysis && analysisCurrent) {
+          analysisCard.append(el('h5', {}, 'Readiness scores'), el('dl', { class: 'analysis-scores' },
+            Object.entries(analysis.scores).map(([id, value]) => el('div', {}, el('dt', {}, id.replace(/[A-Z]/g, letter => ' ' + letter).replace(/^./, letter => letter.toUpperCase())),
+              el('dd', {}, (value.score === null ? 'Not scored' : value.score + '/100') + ' · ' + value.reasoning)))));
+          if (analysis && analysisCurrent && analysis.riskFlags.length) analysisCard.append(el('h5', {}, 'Attorney review flags'),
+            el('ul', {}, analysis.riskFlags.map(flag => el('li', {}, el('strong', {}, flag.severity + ': ' + flag.label), ' — ', flag.message))));
+          if (analysis && analysisCurrent && analysis.evidence.length) analysisCard.append(el('h5', {}, 'Evidence map'), el('ul', {}, analysis.evidence.map(item =>
+            el('li', {}, item.category + ' · ' + item.type + ' · ' + item.strength + ' · ' +
+              item.materialIds.map(id => materials.find(material => material.id === id)?.filename || 'Selected file').join(', ')))));
+          if (analysis && analysisCurrent && Object.keys(analysis.facts).length) analysisCard.append(el('details', {}, el('summary', {}, 'Extracted facts and sources'),
+            el('ul', {}, Object.entries(analysis.facts).map(([id, fact]) => el('li', {}, el('strong', {}, id.replaceAll('_', ' ') + ': '),
+              typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value), ' · ', fact.confidence, ' · ',
+              [...fact.materialIds.map(source => materials.find(material => material.id === source)?.filename || 'Selected file'), ...fact.answerIds.map(source => 'Questionnaire: ' + source)].join(', ')))));
+          if (analysis && analysisCurrent && analysis.followUps.length) analysisCard.append(el('h5', {}, 'Follow-up questions'), el('ul', {}, analysis.followUps.map(item =>
+            el('li', {}, el('strong', {}, item.priority.toUpperCase() + ': '), item.question, item.reason ? ' — ' + item.reason : ''))));
+          if (analysis && analysisCurrent && analysis.timelineConflict.detected) analysisCard.append(el('p', { class: 'notice' },
+            'Possible timeline conflict · ' + analysis.timelineConflict.details));
+        }
+        panel.append(analysisCard);
+      }
+
+      const outstanding = documents.filter(d => d.required &&
+        (['missing', 'needs_supplementation'].includes(d.analysisStatus) ||
+          (!d.analysisStatus && !materials.some(m => m.documentId === d.id)))).length;
       panel.append(el('p', {}, outstanding + ' required checklist items awaiting a linked file.'),
         el('ul', {}, documents.map(d => {
           const linked = materials.filter(m => m.documentId === d.id).map(m => m.filename);
@@ -425,8 +481,9 @@
           }[pending.status];
           return el('li', {}, d.label, ' (' + (d.required ? 'required' : 'optional') + ')',
             linked.length ? ' · ' + linked.join(', ') : ' · No file linked',
+            d.analysisStatus ? el('p', { class: 'muted' }, 'Analysis: ' + d.analysisStatus.replaceAll('_', ' ') + (d.analysisReason ? ' · ' + d.analysisReason : '')) : '',
             status ? el('p', { class: 'muted' }, status) : '',
-            requestItem && !closed && !pending && !linked.length ? el('p', {},
+            requestItem && !closed && !pending && (!linked.length || d.analysisStatus === 'needs_supplementation') ? el('p', {},
               el('button', { type: 'button', onclick: () => requestItem(d, selection),
                 'aria-label': 'Request ' + d.label }, 'Request this document')) : '');
         })));
@@ -513,13 +570,49 @@
         ...questions.map(question => ['answer:' + question.id, 'Questionnaire: ' + question.text]),
         ['consultation', 'Consultation transcript'],
       ];
+      if (draft.analysisStale) panel.append(el('p', { class: 'notice' }, 'Structured analysis is stale. Rerun it from the materials checklist before importing findings.'));
+      if (draft.analysisImport) {
+        const analysis = draft.analysisImport;
+        const factChoices = Object.entries(analysis.facts).filter(([id]) => Object.hasOwn(draft.fields, id)).map(([id, fact]) => {
+          const input = el('input', { type: 'checkbox', value: id });
+          const citations = [...fact.materialIds.map(sourceId => draft.materials.find(file => file.id === sourceId)?.filename || 'Case material'),
+            ...fact.answerIds.map(sourceId => 'Questionnaire: ' + (questions.find(question => question.id === sourceId)?.text || sourceId))];
+          return { input, label: el('label', {}, input, ' ', el('strong', {}, draft.fields[id]), ': ',
+            typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value),
+            el('small', {}, 'Source: ' + citations.join(' · '))) };
+        });
+        const followUpChoices = analysis.followUps.map(item => {
+          const input = el('input', { type: 'checkbox', value: item.id });
+          return { input, label: el('label', {}, input, ' ', item.priority.toUpperCase() + ': ' + item.question,
+            item.reason ? el('small', {}, item.reason) : '') };
+        });
+        const importButton = action('Import selected findings into petition draft', async () => {
+          const result = await api('POST', url + '/import-analysis', {
+            generatedAt: analysis.generatedAt,
+            factIds: factChoices.filter(choice => choice.input.checked).map(choice => choice.input.value),
+            followUpIds: followUpChoices.filter(choice => choice.input.checked).map(choice => choice.input.value),
+          });
+          feedback.textContent = `Imported ${result.importedFactIds.length} facts and ${result.importedFollowUpCount} follow-ups. Existing facts were kept.`;
+          await reload();
+        });
+        importButton.disabled = true;
+        const updateImportButton = () => { importButton.disabled = ![...factChoices, ...followUpChoices].some(choice => choice.input.checked); };
+        [...factChoices, ...followUpChoices].forEach(choice => choice.input.addEventListener('change', updateImportButton));
+        panel.append(el('section', { class: 'analysis-card', 'aria-label': 'Import structured analysis into petition' },
+          el('h4', {}, 'Review structured analysis for petition'),
+          el('p', { class: 'muted' }, 'Select the sourced facts and follow-ups to add. Existing petition facts will not be overwritten; review the imported draft before using it.'),
+          factChoices.length ? el('fieldset', {}, el('legend', {}, 'Facts and sources'), factChoices.map(choice => choice.label)) : '',
+          followUpChoices.length ? el('fieldset', {}, el('legend', {}, 'Follow-up questions'), followUpChoices.map(choice => choice.label)) : '',
+          importButton));
+      }
       const factInputs = Object.entries(draft.fields).map(([id, title]) => {
         const value = el('input', { value: draft.facts[id]?.value || '', maxlength: 2000 });
         const source = el('select', {}, el('option', { value: '' }, 'Attorney entry'),
           sources.map(([key, name]) => el('option', { value: key }, name)), el('option', { value: '__other' }, 'Other source'));
         const other = el('input', { maxlength: 300 });
+        let sourceIds = draft.facts[id]?.sourceIds ?? [];
         const otherLabel = el('label', { hidden: '' }, 'Describe the source', other);
-        source.addEventListener('change', () => { otherLabel.hidden = source.value !== '__other'; });
+        source.addEventListener('change', () => { sourceIds = []; otherLabel.hidden = source.value !== '__other'; });
         function setSource(reference) {
           const known = sources.some(([key]) => key === reference);
           source.value = known ? reference : reference && reference !== 'Attorney entry' ? '__other' : '';
@@ -528,7 +621,8 @@
         }
         setSource(draft.facts[id]?.source);
         const box = el('div', {}, el('label', {}, title, value), el('label', {}, 'Source for ' + title, source), otherLabel);
-        return { id, value, setSource, getSource: () => (source.value === '__other' ? other.value.trim() : source.value) || 'Attorney entry', box };
+        return { id, value, setSource, getSource: () => (source.value === '__other' ? other.value.trim() : source.value) || 'Attorney entry',
+          getSourceIds: () => sourceIds, box };
       });
       const followUps = el('textarea', { rows: 4 }, draft.followUps.join('\n'));
       const letter = el('textarea', { rows: 12, maxlength: 50000 }, draft.letter);
@@ -590,7 +684,7 @@
       }
       function edits() {
         const facts = Object.fromEntries(factInputs.filter(row => row.value.value.trim()).map(row =>
-          [row.id, { value: row.value.value.trim(), source: row.getSource() }]));
+          [row.id, { value: row.value.value.trim(), source: row.getSource(), ...(row.getSourceIds().length ? { sourceIds: row.getSourceIds() } : {}) }]));
         return { revision: draft.revision, facts, letter: letter.value,
           followUps: followUps.value.split('\n').map(line => line.trim()).filter(Boolean), exhibitIds: exhibits.values() };
       }

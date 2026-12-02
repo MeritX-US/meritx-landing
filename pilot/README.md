@@ -181,9 +181,11 @@ and scenario, then link uploaded files to checklist items. The checklist shows r
 items awaiting a linked file. A linked file records the lawyer's classification and still
 requires substantive review. The selection and file links are encrypted with the case.
 
-`src/playbookCatalog.json` is the document checklist snapshot from
-`app/server/playbooks/*.json`. Update the snapshot when changing the MVP's document lists
-or scenario definitions. The pilot checklist uses the existing case files locally.
+`../app/server/playbooks/*.json` is the canonical playbook source. The full definitions
+used by the pilot are generated into `src/playbookDefinitions.json`; do not edit that file
+directly. After changing a source playbook, run `npm run sync:pilot-playbooks` from the
+repository root. CI checks that the generated copy is current. The pilot uses the selected
+definition against the files stored in the same encrypted case.
 
 ### MVP petition preparation
 
@@ -197,6 +199,11 @@ templates. It prefills matching identity fields from case facts and questionnair
 Review the applicable form, complete and save its fields, then sign off to export its
 PDF separately. Verify the bundled template edition before filing. The PDF text renderer
 currently uses the standard Helvetica character set.
+
+Current structured-analysis findings can be reviewed in petition preparation and imported
+selectively into the saved petition draft. Existing facts are preserved, cited source IDs
+remain attached, and matching identity facts flow into form previews. Imported follow-ups
+are added to the petition checklist; all imported content remains lawyer-reviewed.
 
 To enable draft AI extraction, configure the pilot's verified provider and add a
 `petition` object with `system` and `user` strings to the untracked `AI_PROMPTS_FILE`.
