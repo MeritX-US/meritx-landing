@@ -200,6 +200,11 @@ Review the applicable form, complete and save its fields, then sign off to expor
 PDF separately. Verify the bundled template edition before filing. The PDF text renderer
 currently uses the standard Helvetica character set.
 
+Current structured-analysis findings can be reviewed in petition preparation and imported
+selectively into the saved petition draft. Existing facts are preserved, cited source IDs
+remain attached, and matching identity facts flow into form previews. Imported follow-ups
+are added to the petition checklist; all imported content remains lawyer-reviewed.
+
 To enable draft AI extraction, configure the pilot's verified provider and add a
 `petition` object with `system` and `user` strings to the untracked `AI_PROMPTS_FILE`.
 Extraction requires recorded consent for the selected case. It uses that case's

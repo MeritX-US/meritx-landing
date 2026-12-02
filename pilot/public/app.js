@@ -570,13 +570,49 @@
         ...questions.map(question => ['answer:' + question.id, 'Questionnaire: ' + question.text]),
         ['consultation', 'Consultation transcript'],
       ];
+      if (draft.analysisStale) panel.append(el('p', { class: 'notice' }, 'Structured analysis is stale. Rerun it from the materials checklist before importing findings.'));
+      if (draft.analysisImport) {
+        const analysis = draft.analysisImport;
+        const factChoices = Object.entries(analysis.facts).filter(([id]) => Object.hasOwn(draft.fields, id)).map(([id, fact]) => {
+          const input = el('input', { type: 'checkbox', value: id });
+          const citations = [...fact.materialIds.map(sourceId => draft.materials.find(file => file.id === sourceId)?.filename || 'Case material'),
+            ...fact.answerIds.map(sourceId => 'Questionnaire: ' + (questions.find(question => question.id === sourceId)?.text || sourceId))];
+          return { input, label: el('label', {}, input, ' ', el('strong', {}, draft.fields[id]), ': ',
+            typeof fact.value === 'string' ? fact.value : JSON.stringify(fact.value),
+            el('small', {}, 'Source: ' + citations.join(' · '))) };
+        });
+        const followUpChoices = analysis.followUps.map(item => {
+          const input = el('input', { type: 'checkbox', value: item.id });
+          return { input, label: el('label', {}, input, ' ', item.priority.toUpperCase() + ': ' + item.question,
+            item.reason ? el('small', {}, item.reason) : '') };
+        });
+        const importButton = action('Import selected findings into petition draft', async () => {
+          const result = await api('POST', url + '/import-analysis', {
+            generatedAt: analysis.generatedAt,
+            factIds: factChoices.filter(choice => choice.input.checked).map(choice => choice.input.value),
+            followUpIds: followUpChoices.filter(choice => choice.input.checked).map(choice => choice.input.value),
+          });
+          feedback.textContent = `Imported ${result.importedFactIds.length} facts and ${result.importedFollowUpCount} follow-ups. Existing facts were kept.`;
+          await reload();
+        });
+        importButton.disabled = true;
+        const updateImportButton = () => { importButton.disabled = ![...factChoices, ...followUpChoices].some(choice => choice.input.checked); };
+        [...factChoices, ...followUpChoices].forEach(choice => choice.input.addEventListener('change', updateImportButton));
+        panel.append(el('section', { class: 'analysis-card', 'aria-label': 'Import structured analysis into petition' },
+          el('h4', {}, 'Review structured analysis for petition'),
+          el('p', { class: 'muted' }, 'Select the sourced facts and follow-ups to add. Existing petition facts will not be overwritten; review the imported draft before using it.'),
+          factChoices.length ? el('fieldset', {}, el('legend', {}, 'Facts and sources'), factChoices.map(choice => choice.label)) : '',
+          followUpChoices.length ? el('fieldset', {}, el('legend', {}, 'Follow-up questions'), followUpChoices.map(choice => choice.label)) : '',
+          importButton));
+      }
       const factInputs = Object.entries(draft.fields).map(([id, title]) => {
         const value = el('input', { value: draft.facts[id]?.value || '', maxlength: 2000 });
         const source = el('select', {}, el('option', { value: '' }, 'Attorney entry'),
           sources.map(([key, name]) => el('option', { value: key }, name)), el('option', { value: '__other' }, 'Other source'));
         const other = el('input', { maxlength: 300 });
+        let sourceIds = draft.facts[id]?.sourceIds ?? [];
         const otherLabel = el('label', { hidden: '' }, 'Describe the source', other);
-        source.addEventListener('change', () => { otherLabel.hidden = source.value !== '__other'; });
+        source.addEventListener('change', () => { sourceIds = []; otherLabel.hidden = source.value !== '__other'; });
         function setSource(reference) {
           const known = sources.some(([key]) => key === reference);
           source.value = known ? reference : reference && reference !== 'Attorney entry' ? '__other' : '';
@@ -585,7 +621,8 @@
         }
         setSource(draft.facts[id]?.source);
         const box = el('div', {}, el('label', {}, title, value), el('label', {}, 'Source for ' + title, source), otherLabel);
-        return { id, value, setSource, getSource: () => (source.value === '__other' ? other.value.trim() : source.value) || 'Attorney entry', box };
+        return { id, value, setSource, getSource: () => (source.value === '__other' ? other.value.trim() : source.value) || 'Attorney entry',
+          getSourceIds: () => sourceIds, box };
       });
       const followUps = el('textarea', { rows: 4 }, draft.followUps.join('\n'));
       const letter = el('textarea', { rows: 12, maxlength: 50000 }, draft.letter);
@@ -647,7 +684,7 @@
       }
       function edits() {
         const facts = Object.fromEntries(factInputs.filter(row => row.value.value.trim()).map(row =>
-          [row.id, { value: row.value.value.trim(), source: row.getSource() }]));
+          [row.id, { value: row.value.value.trim(), source: row.getSource(), ...(row.getSourceIds().length ? { sourceIds: row.getSourceIds() } : {}) }]));
         return { revision: draft.revision, facts, letter: letter.value,
           followUps: followUps.value.split('\n').map(line => line.trim()).filter(Boolean), exhibitIds: exhibits.values() };
       }

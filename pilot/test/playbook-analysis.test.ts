@@ -67,7 +67,10 @@ test('lawyer structured analysis is consent gated, stored, and drives a document
   const prompts = promptsFile();
   t.after(() => fs.rmSync(prompts.dir, { recursive: true, force: true }));
   const answer = {
-    facts: { ieee_senior_member_status: { value: 'Synthetic answer', confidence: 'high', answerIds: ['notes'] } },
+    facts: {
+      ieee_senior_member_status: { value: 'Synthetic answer', confidence: 'high', answerIds: ['notes'] },
+      beneficiary_given_name: { value: 'Synthetic', confidence: 'high', materialIds: ['synthetic-file'] },
+    },
     documents: [
       { id: 'beneficiary_passport', required: true, status: 'needs_supplementation', materialIds: ['synthetic-file'], reason: 'Unreadable scan' },
     ],
@@ -97,6 +100,7 @@ test('lawyer structured analysis is consent gated, stored, and drives a document
   }).expect(200);
   answer.documents[0].materialIds = [file.body.id];
   answer.evidence[0].materialIds = [file.body.id];
+  answer.facts.beneficiary_given_name.materialIds = [file.body.id];
 
   const result = await lawyer.post('/api/playbook-analysis').send({ materialIds: [file.body.id], includeTranscript: false }).expect(200);
   assert.equal(calls.length, 1);
@@ -105,10 +109,33 @@ test('lawyer structured analysis is consent gated, stored, and drives a document
   assert.equal(result.body.analysis.documents.find((item: any) => item.id === 'beneficiary_passport').status, 'needs_supplementation');
   assert.equal((await lawyer.get('/api/playbook-checklist')).body.analysisCurrent, true);
 
+  await employee.post('/api/petition/import-analysis').send({ generatedAt: result.body.analysis.generatedAt,
+    factIds: ['beneficiary_given_name'], followUpIds: ['analysis-1'] }).expect(403);
+  const imported = await lawyer.post('/api/petition/import-analysis').send({ generatedAt: result.body.analysis.generatedAt,
+    factIds: ['beneficiary_given_name', 'ieee_senior_member_status'], followUpIds: ['analysis-1'] }).expect(200);
+  assert.deepEqual(imported.body.importedFactIds, ['beneficiary_given_name', 'ieee_senior_member_status']);
+  const petition = (await lawyer.get('/api/petition')).body;
+  assert.equal(petition.facts.beneficiary_given_name.value, 'Synthetic');
+  assert.deepEqual(petition.facts.beneficiary_given_name.sourceIds, [file.body.id]);
+  assert.match(petition.followUps[0], /Synthetic follow up/);
+  const form = await lawyer.get('/api/petition/forms/I-140').expect(200);
+  assert.equal(form.body.rows.find((row: any) => row.fieldId === 'I140_BeneGivenName').value, 'Synthetic');
+  assert.match(form.body.rows.find((row: any) => row.fieldId === 'I140_BeneGivenName').source, /synthetic.pdf/);
+  const duplicateImport = await lawyer.post('/api/petition/import-analysis').send({ generatedAt: result.body.analysis.generatedAt,
+    factIds: ['beneficiary_given_name'], followUpIds: ['analysis-1'] }).expect(200);
+  assert.deepEqual(duplicateImport.body.skippedFactIds, ['beneficiary_given_name']);
+  assert.equal(duplicateImport.body.importedFollowUpCount, 0);
+
   const request = await lawyer.post('/api/document-requests').send({
     title: 'Supplement passport scan', instructions: 'Upload a clear, complete copy.',
     checklistItem: { playbookId: 'eb1a_v1', scenario: 'I140_Only', documentId: 'beneficiary_passport' },
   }).expect(201);
   assert.equal(request.body.checklistItem.documentId, 'beneficiary_passport');
   assert.equal((await lawyer.get('/api/playbook-checklist')).body.openRequests[0].documentId, 'beneficiary_passport');
+  await employee.put('/api/questionnaire').send({ answers: { notes: 'Changed source input' } }).expect(200);
+  const stalePetition = await lawyer.get('/api/petition').expect(200);
+  assert.equal(stalePetition.body.analysisImport, null);
+  assert.equal(stalePetition.body.analysisStale, true);
+  await lawyer.post('/api/petition/import-analysis').send({ generatedAt: result.body.analysis.generatedAt,
+    factIds: ['beneficiary_given_name'], followUpIds: [] }).expect(409);
 });

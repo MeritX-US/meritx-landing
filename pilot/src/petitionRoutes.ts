@@ -7,6 +7,7 @@ import type { PilotState, Store } from './store';
 import { FORMS } from './formFields';
 import { assemblePetition, factDefinitions, fillForm, fingerprint, formDigest, formKeys, packageDigest,
   packageTypes, petitionDraft, reviewForms, type FormKey, type PetitionDraft } from './petition';
+import { playbookAnalysisFingerprint } from './playbookAnalysis';
 
 const listOfIds = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= 50 && value.every(id => typeof id === 'string') && new Set(value).size === value.length;
@@ -21,12 +22,17 @@ export function mountPetition(router: Router, storeFor: (res: Response) => Store
   router.get('/petition', lawyer, (req: AuthedRequest, res) => {
     const state = storeFor(res).read();
     const draft = petitionDraft(state);
+    const analysis = state.playbookAnalysis;
+    const analysisCurrent = !!analysis && analysis.playbookId === state.playbook?.id && analysis.scenario === state.playbook?.scenario &&
+      analysis.sourceFingerprint === playbookAnalysisFingerprint(state, analysis.materialIds, analysis.includeTranscript);
     audit(req, 'petition.view');
     res.json({ facts: draft.facts, fields: { ...Object.fromEntries(Object.keys(draft.facts).map(key => [key, key.replaceAll('_', ' ')])), ...factDefinitions(state) },
       followUps: draft.followUps, letter: draft.letter, exhibitIds: draft.exhibitIds,
       materials: state.materials.map(({ id, filename, mimeType }) => ({ id, filename, packageSupported: packageTypes.has(mimeType) })),
       aiAvailable: ai.enabled && !!prompts && hasCurrentConsent(state, consentDocument), revision: draftRevision(state),
-      reviewed: draft.packageReview?.digest === packageDigest(state), formKeys });
+      reviewed: draft.packageReview?.digest === packageDigest(state), formKeys,
+      analysisImport: analysisCurrent ? { generatedAt: analysis!.generatedAt, facts: analysis!.facts, followUps: analysis!.followUps } : null,
+      analysisStale: !!analysis && !analysisCurrent });
   });
 
   router.post('/petition/extract', lawyer, async (req: AuthedRequest, res, next) => {
@@ -95,17 +101,68 @@ export function mountPetition(router: Router, storeFor: (res: Response) => Store
       return res.status(400).json({ error: 'Invalid petition draft' });
     const fields = factDefinitions(state);
     const cleanFacts: PetitionDraft['facts'] = {};
-    for (const [key, fact] of Object.entries(facts) as [string, { value?: unknown; source?: unknown }][]) {
+    for (const [key, fact] of Object.entries(facts) as [string, { value?: unknown; source?: unknown; sourceIds?: unknown }][]) {
       if ((!Object.hasOwn(fields, key) && !Object.hasOwn(petitionDraft(state).facts, key)) || typeof fact?.value !== 'string' || fact.value.length > 2000 ||
-          typeof fact.source !== 'string' || fact.source.length > 300)
+          typeof fact.source !== 'string' || fact.source.length > 300 ||
+          (fact.sourceIds !== undefined && (!Array.isArray(fact.sourceIds) || fact.sourceIds.length > 100 || !fact.sourceIds.every(source =>
+            typeof source === 'string' && (state.materials.some(material => material.id === source) ||
+              (source === 'consultation' && !!state.caseTools?.consultation?.transcript) ||
+              (source.startsWith('answer:') && Object.hasOwn(state.questionnaire.answers, source.slice('answer:'.length))))))))
         return res.status(400).json({ error: 'Invalid fact or source' });
-      cleanFacts[key] = { value: fact.value, source: fact.source };
+      cleanFacts[key] = { value: fact.value, source: fact.source,
+        ...(Array.isArray(fact.sourceIds) ? { sourceIds: fact.sourceIds as string[] } : {}) };
     }
     if (exhibitIds.some(id => !state.materials.some(m => m.id === id && packageTypes.has(m.mimeType))))
       return res.status(400).json({ error: 'Choose exhibits from supported materials in this case' });
     store.update(current => { current.petition = { ...petitionDraft(current), facts: cleanFacts, followUps, letter, exhibitIds }; });
     audit(req, 'petition.save');
     res.json({ ok: true });
+  });
+
+  router.post('/petition/import-analysis', lawyer, (req: AuthedRequest, res) => {
+    const store = storeFor(res);
+    const state = store.read();
+    const analysis = state.playbookAnalysis;
+    const body = req.body ?? {};
+    if (!analysis || analysis.playbookId !== state.playbook?.id || analysis.scenario !== state.playbook?.scenario ||
+        analysis.generatedAt !== body.generatedAt || analysis.sourceFingerprint !== playbookAnalysisFingerprint(state, analysis.materialIds, analysis.includeTranscript))
+      return res.status(409).json({ error: 'Structured analysis is stale. Rerun it before importing findings.' });
+    if (!listOfIds(body.factIds) || !listOfIds(body.followUpIds) || (!body.factIds.length && !body.followUpIds.length))
+      return res.status(400).json({ error: 'Select at least one fact or follow-up to import' });
+    const fields = factDefinitions(state);
+    const selectedFacts: Array<[string, { value: string; sourceIds: string[] }]> = [];
+    const skippedFactIds: string[] = [];
+    for (const id of body.factIds) {
+      const fact = analysis.facts[id];
+      if (!fact || !Object.hasOwn(fields, id)) return res.status(400).json({ error: 'A selected fact is unavailable for this playbook' });
+      const value = typeof fact.value === 'string' ? fact.value : typeof fact.value === 'object' && fact.value !== null
+        ? JSON.stringify(fact.value) : String(fact.value);
+      const sourceIds = [
+        ...fact.materialIds.filter(materialId => state.materials.some(material => material.id === materialId)),
+        ...fact.answerIds.filter(answerId => Object.hasOwn(state.questionnaire.answers, answerId)).map(answerId => 'answer:' + answerId),
+      ];
+      if (!sourceIds.length || value.length > 2000) return res.status(409).json({ error: 'A selected fact no longer has a usable source' });
+      if (petitionDraft(state).facts[id]?.value.trim()) skippedFactIds.push(id);
+      else selectedFacts.push([id, { value, sourceIds }]);
+    }
+    const followUps = new Map(analysis.followUps.map(item => [item.id, item]));
+    const selectedFollowUps = body.followUpIds.map((id: string) => {
+      const item = followUps.get(id);
+      if (!item) return null;
+      return `${item.priority.toUpperCase()}: ${item.question}${item.reason ? ' — ' + item.reason : ''}`.slice(0, 500);
+    });
+    if (selectedFollowUps.some((item: string | null) => item === null)) return res.status(400).json({ error: 'A selected follow-up is unavailable' });
+    const currentFollowUps = petitionDraft(state).followUps;
+    const addedFollowUps = (selectedFollowUps as string[]).filter(item => !currentFollowUps.includes(item));
+    if (currentFollowUps.length + addedFollowUps.length > 50) return res.status(409).json({ error: 'The petition draft has reached its follow-up limit' });
+    store.update(current => {
+      const draft = petitionDraft(current);
+      for (const [id, fact] of selectedFacts) draft.facts[id] = { value: fact.value, source: 'Structured analysis', sourceIds: fact.sourceIds };
+      draft.followUps = [...draft.followUps, ...addedFollowUps];
+      current.petition = draft;
+    });
+    audit(req, 'petition.analysis.import', 'ok', `facts=${selectedFacts.length};followups=${addedFollowUps.length}`);
+    res.json({ importedFactIds: selectedFacts.map(([id]) => id), skippedFactIds, importedFollowUpCount: addedFollowUps.length });
   });
 
   router.get('/petition/forms/:key', lawyer, (req: AuthedRequest, res) => {

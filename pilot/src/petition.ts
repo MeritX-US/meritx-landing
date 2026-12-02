@@ -15,7 +15,7 @@ const identity: Record<string, string> = {
 export const formKeys = Object.keys(FORMS) as (keyof typeof FORMS)[];
 export type FormKey = keyof typeof FORMS;
 export interface PetitionDraft {
-  facts: Record<string, { value: string; source: string }>;
+  facts: Record<string, { value: string; source: string; sourceIds?: string[] }>;
   followUps: string[];
   letter: string;
   exhibitIds: string[];
@@ -51,7 +51,14 @@ export function reviewForms(state: PilotState) {
     if (!value && Object.hasOwn(draft.overrides, field.fieldId)) {
       value = { value: draft.overrides[field.fieldId], source: 'Attorney edit' };
     }
-    if (!value && fact) value = fact;
+    if (!value && fact) {
+      const citations = (fact.sourceIds ?? []).map(source => {
+        if (source.startsWith('answer:')) return 'Questionnaire: ' + source.slice('answer:'.length);
+        if (source === 'consultation') return 'Consultation transcript';
+        return state.materials.find(material => material.id === source)?.filename ?? 'Case material';
+      });
+      value = { value: fact.value, source: [fact.source, ...citations].filter(Boolean).join(' · ') };
+    }
     if (!value && answer) value = { value: answer, source: 'Questionnaire answer' };
     const derived = caseType ? field.caseTypeMap?.[caseType] : undefined;
     if (!value && derived) value = { value: derived, source: 'Selected playbook' };
