@@ -275,9 +275,15 @@ export function createApp(cfg: PilotConfig, deps: AppDeps = {}) {
       ...(classifyAvailable ? { classifiable: ['application/pdf', 'text/plain', 'image/jpeg', 'image/png'].includes(m.mimeType) } : {}),
       documentId: playbook ? m.checklistDocuments?.[playbook.id] ?? null : null,
     }));
+    const openRequests = (state.documentRequests ?? []).flatMap(request => {
+      const item = request.checklistItem;
+      if (!item || item.playbookId !== selection?.id || !documents.some(d => d.id === item.documentId) ||
+          request.status === 'accepted' || request.status === 'canceled') return [];
+      return [{ documentId: item.documentId, status: request.status }];
+    });
     audit(req, 'playbook.checklist.view');
     res.json({ catalog: playbooks.map(({ id, caseType, scenarios }) => ({ id, caseType, scenarios })),
-      selection, documents, materials, classifyAvailable });
+      selection, documents, materials, classifyAvailable, openRequests, closed: res.locals.matterStatus === 'closed' });
   });
 
   intake.put('/playbook-checklist', allow('lawyer'), (req: AuthedRequest, res) => {

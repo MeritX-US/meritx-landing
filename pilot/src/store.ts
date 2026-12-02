@@ -40,6 +40,7 @@ export interface DocumentRequest {
   status: 'requested' | 'submitted' | 'returned' | 'accepted' | 'canceled';
   materialIds: string[];
   feedback?: string;
+  checklistItem?: { playbookId: string; scenario: string; documentId: string };
   revision: string;
   updatedAt: string;
 }
