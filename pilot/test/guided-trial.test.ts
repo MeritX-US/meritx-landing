@@ -156,7 +156,14 @@ test('trial progress follows the case state, points back after returns and finis
   await expectNext(6, 'lawyer', /Request a sample document/);
   await as('lawyer');
   const docs = `${intake}/document-requests`;
-  const { body: doc } = await participant.post(docs).send({ title: 'Sample letter', instructions: '' }).expect(201);
+  const checklist = `${intake}/playbook-checklist`;
+  const checklistItem = { playbookId: 'eb1a_v1', scenario: 'I140_Only', documentId: 'statement_of_intent' };
+  const payload = { title: 'Sample statement of intent', instructions: 'Use a fictional statement.', checklistItem };
+  await participant.post(docs).send(payload).expect(409);
+  await participant.put(checklist).send({ id: checklistItem.playbookId, scenario: checklistItem.scenario }).expect(200);
+  await participant.post(docs).send({ ...payload, checklistItem: { ...checklistItem, documentId: 'invalid' } }).expect(400);
+  const { body: doc } = await participant.post(docs).send(payload).expect(201);
+  await participant.post(docs).send(payload).expect(409);
   await as('employee');
   const { body: file } = await participant.post(`${intake}/materials`).attach('file', Buffer.from('Sample'), 'a.txt').expect(201);
   const { body: sent } = await participant.put(`${docs}/${doc.id}/submit`).send({ materialIds: [file.id], revision: doc.revision }).expect(200);
@@ -164,14 +171,24 @@ test('trial progress follows the case state, points back after returns and finis
   await as('lawyer');
   const { body: returned } = await participant.put(`${docs}/${doc.id}/review`)
     .send({ decision: 'returned', feedback: 'Sign it.', revision: sent.revision }).expect(200);
+  const { body: waiting } = await participant.get(checklist).expect(200);
+  assert.deepEqual(waiting.openRequests, [{ documentId: checklistItem.documentId, status: 'returned' }]);
+  assert.equal(waiting.materials[0].documentId, null);
   await expectNext(7, 'employee', /Replace the returned files/);
   await as('employee');
+  await participant.get(checklist).expect(403);
+  const { body: replacement } = await participant.post(`${intake}/materials`).attach('file', Buffer.from('Signed sample'), 'signed.txt').expect(201);
   const { body: resent } = await participant.put(`${docs}/${doc.id}/submit`)
-    .send({ materialIds: [file.id], revision: returned.revision }).expect(200);
+    .send({ materialIds: [replacement.id], revision: returned.revision }).expect(200);
   await as('lawyer');
   // Opening case progress as another role or before the review does not count as the HR check.
   await participant.get('/api/enterprise/requests').expect(403);
   await participant.put(`${docs}/${doc.id}/review`).send({ decision: 'accepted', revision: resent.revision }).expect(200);
+  const { body: complete } = await participant.get(checklist).expect(200);
+  assert.deepEqual(complete.openRequests, []);
+  assert.deepEqual(complete.materials.map((material: { documentId: string | null }) => material.documentId),
+    [null, checklistItem.documentId]);
+  await participant.post(docs).send(payload).expect(409);
   await expectNext(9, 'enterprise', /Check case progress/);
   await as('enterprise');
   await expectNext(9, 'enterprise');

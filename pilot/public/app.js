@@ -361,14 +361,14 @@
     return api('POST', base + '/materials', form, true);
   }
 
-  async function renderPlaybookChecklist(panel, base) {
+  async function renderPlaybookChecklist(panel, base, requestItem) {
     const url = base + '/playbook-checklist';
     panel.replaceChildren(el('h3', {}, 'Playbook checklist'),
       el('p', { class: 'muted' }, 'Choose a playbook and filing scenario to see which documents to collect.'));
     const feedback = el('p', { role: 'status' });
     panel.append(feedback);
     try {
-      const { catalog, selection, documents, materials, classifyAvailable } = await api('GET', url);
+      const { catalog, selection, documents, materials, classifyAvailable, openRequests = [], closed } = await api('GET', url);
       const playbook = el('select', { required: '' }, el('option', { value: '' }, 'Select a playbook'),
         catalog.map(p => el('option', { value: p.id }, p.caseType === 'unknown' ? 'General intake' : p.caseType)));
       const scenario = el('select', { required: '' });
@@ -387,7 +387,7 @@
         save.disabled = true;
         try {
           await api('PUT', url, { id: playbook.value, scenario: scenario.value });
-          await renderPlaybookChecklist(panel, base);
+          await renderPlaybookChecklist(panel, base, requestItem);
         } catch (e) { feedback.textContent = e.message; }
         finally { save.disabled = false; }
       } }, el('label', {}, 'Playbook', playbook), el('label', {}, 'Scenario', scenario), save));
@@ -397,8 +397,16 @@
       panel.append(el('p', {}, outstanding + ' required checklist items awaiting a linked file.'),
         el('ul', {}, documents.map(d => {
           const linked = materials.filter(m => m.documentId === d.id).map(m => m.filename);
+          const pending = openRequests.find(request => request.documentId === d.id);
+          const status = pending && {
+            requested: 'Requested from employee', submitted: 'Ready for attorney review', returned: 'Replacement requested',
+          }[pending.status];
           return el('li', {}, d.label, ' (' + (d.required ? 'required' : 'optional') + ')',
-            linked.length ? ' · ' + linked.join(', ') : ' · No file linked');
+            linked.length ? ' · ' + linked.join(', ') : ' · No file linked',
+            status ? el('p', { class: 'muted' }, status) : '',
+            requestItem && !closed && !pending && !linked.length ? el('p', {},
+              el('button', { type: 'button', onclick: () => requestItem(d, selection),
+                'aria-label': 'Request ' + d.label }, 'Request this document')) : '');
         })));
       if (!materials.length) return;
       const file = el('select', {}, materials.map(m => el('option', { value: m.id }, m.filename)));
@@ -418,7 +426,7 @@
           await api('PUT', url + '/materials/' + file.value, {
             playbookId: selection.id, scenario: selection.scenario, documentId: item.value || null,
           });
-          await renderPlaybookChecklist(panel, base);
+          await renderPlaybookChecklist(panel, base, requestItem);
         } catch (e) { feedback.textContent = e.message; }
         finally { link.disabled = false; }
       } }, el('label', {}, 'Uploaded file', file), el('label', {}, 'Checklist item', item), link));
@@ -453,7 +461,7 @@
           } catch (error) { feedback.textContent = error.message; }
           finally { classify.disabled = false; }
         } }, 'Suggest file classifications');
-        const refresh = el('button', { type: 'button', disabled: '', onclick: () => renderPlaybookChecklist(panel, base) }, 'Refresh checklist');
+        const refresh = el('button', { type: 'button', disabled: '', onclick: () => renderPlaybookChecklist(panel, base, requestItem) }, 'Refresh checklist');
         panel.append(el('fieldset', {}, el('legend', {}, 'Files to send for classification'), candidates.map(candidate => candidate.label),
           classify, suggestions, refresh));
       }
@@ -906,7 +914,7 @@
     return el('div', {}, state, form, draftButton, submitButton, feedback);
   }
 
-  function documentRequestsPanel(base, lawyer, files, onFilesChanged) {
+  function documentRequestsPanel(base, lawyer, files, onFilesChanged, onRequestsChanged) {
     const panel = el('section', { class: 'intake-section', id: 'document-requests', tabindex: '-1' });
     const endpoint = base + '/document-requests';
     const feedback = el('p', { role: 'status' });
@@ -914,14 +922,22 @@
     const chosen = new Map();
     const pendingUploads = new Map();
     const refresh = taskButton('Refresh document requests', async () => {
-      if (await load()) feedback.textContent = 'Document requests refreshed.';
+      if (await load()) {
+        feedback.textContent = 'Document requests refreshed.';
+        onRequestsChanged?.();
+      }
     }, feedback);
     panel.append(el('h2', {}, 'Document requests'), refresh, feedback, list);
     const statusText = { requested: 'Waiting for employee', submitted: 'Waiting for attorney review',
       returned: 'Needs replacement', accepted: 'Accepted', canceled: 'Canceled' };
     async function load() {
       try {
-        const { requests, closed } = await api('GET', endpoint);
+        const [{ requests, closed }, latestFiles] = await Promise.all([
+          api('GET', endpoint),
+          lawyer ? api('GET', base + '/materials') : files,
+        ]);
+        files = latestFiles;
+        if (lawyer) onFilesChanged(files);
         const items = lawyer ? requests : requests.filter(item => item.status !== 'canceled');
         list.replaceChildren(...(items.length ? items.map(item => renderItem(item, closed)) :
           [el('p', { class: 'muted' }, 'No additional documents requested.')]));
@@ -954,8 +970,12 @@
         const review = (decision, text, attrs) => taskButton(text, async () => {
           if (decision === 'returned' && !note.value.trim()) { note.focus(); throw new Error('Enter a reason for returning these files.'); }
           await api('PUT', endpoint + '/' + item.id + '/review', { decision, feedback: note.value, revision: item.revision });
-          if (await load()) feedback.textContent = decision === 'accepted' ? 'Documents accepted.' :
-            decision === 'returned' ? 'Request returned to the employee.' : 'Document request canceled.';
+          if (await load()) {
+            feedback.textContent = decision === 'accepted'
+              ? item.checklistItem ? 'Documents accepted and linked to the checklist.' : 'Documents accepted.'
+              : decision === 'returned' ? 'Request returned to the employee.' : 'Document request canceled.';
+            onRequestsChanged?.();
+          }
         }, rowFeedback, attrs);
         if (state === 'submitted') card.append(review('accepted', 'Accept documents', { class: 'button-primary' }),
           el('label', {}, 'Instructions if returning', note), review('returned', 'Return to employee'));
@@ -1045,20 +1065,38 @@
     }
     const title = el('input', { maxlength: 120, required: '' });
     const instructions = el('textarea', { maxlength: 1000 });
+    const linkNotice = el('p', { class: 'notice', hidden: '' });
+    let checklistItem;
+    function resetRequestForm() {
+      title.value = instructions.value = '';
+      checklistItem = undefined;
+      linkNotice.hidden = true;
+      sendForm.open = false;
+    }
     const sendForm = el('details', { hidden: '' }, el('summary', {}, 'Request a document'),
-      el('label', {}, 'Document name', title), el('label', {}, 'Instructions for the employee', instructions),
+      linkNotice, el('label', {}, 'Document name', title), el('label', {}, 'Instructions for the employee', instructions),
       taskButton('Send document request', async () => {
         if (!title.value.trim()) { title.focus(); throw new Error('Enter a document name.'); }
-        await api('POST', endpoint, { title: title.value, instructions: instructions.value });
-        title.value = instructions.value = '';
-        sendForm.open = false;
-        if (await load()) feedback.textContent = 'Document request sent to the employee.';
-      }, feedback, { class: 'button-primary' }));
+        await api('POST', endpoint, { title: title.value, instructions: instructions.value, checklistItem });
+        resetRequestForm();
+        if (await load()) {
+          feedback.textContent = 'Document request sent to the employee.';
+          onRequestsChanged?.();
+        }
+      }, feedback, { class: 'button-primary' }),
+      el('button', { type: 'button', onclick: resetRequestForm }, 'Cancel draft'));
     panel.append(sendForm);
-    return { panel, load, openRequestForm: () => {
+    return { panel, load, openRequestForm: (document, selection) => {
       if (sendForm.hidden) return;
+      if (document) {
+        checklistItem = { playbookId: selection.id, scenario: selection.scenario, documentId: document.id };
+        title.value = document.label.slice(0, 120);
+        instructions.value = '';
+        linkNotice.textContent = 'Accepted files will be linked to: ' + document.label;
+        linkNotice.hidden = false;
+      }
       sendForm.open = true;
-      title.focus();
+      (document ? instructions : title).focus();
     }, updateFiles: next => { files = next; return load(); } };
   }
 
@@ -1085,7 +1123,9 @@
       const isEmployee = me.role === 'employee';
       const documents = el('div', {}, materialsTable(files, false, base));
       const showFiles = updated => documents.replaceChildren(materialsTable(updated, false, base));
-      const requests = documentRequestsPanel(base, !isEmployee, files, showFiles);
+      const checklist = el('section', { id: 'playbook-tools', tabindex: '-1' });
+      const updateChecklist = () => renderPlaybookChecklist(checklist, base, requests.openRequestForm);
+      const requests = documentRequestsPanel(base, !isEmployee, files, showFiles, isEmployee ? undefined : updateChecklist);
       panel.append(requests.panel, el('section', { class: 'intake-section', id: 'case-questionnaire', tabindex: '-1' },
         el('h2', {}, isEmployee ? 'Questionnaire' : 'Employee questionnaire'),
         isEmployee ? questionnaireEditor(q, base) : questionnaireView(q)),
@@ -1102,9 +1142,8 @@
       if (trialTarget === 'attorney_documents') requests.openRequestForm();
       if (trialTarget === 'attorney_review') requests.panel.focus();
       if (me.role === 'lawyer') {
-        const checklist = el('section', { id: 'playbook-tools', tabindex: '-1' });
-        panel.append(checklist, petitionPanel(base), caseToolsPanel(base, () => renderPlaybookChecklist(checklist, base)));
-        renderPlaybookChecklist(checklist, base);
+        panel.append(checklist, petitionPanel(base), caseToolsPanel(base, updateChecklist));
+        updateChecklist();
       }
     } catch (e) { panel.append(el('p', { role: 'alert' }, e.message)); }
   }
