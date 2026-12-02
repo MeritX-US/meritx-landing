@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Watch how HR, employees, and attorneys work together in MeritX, then explore an interactive sample case.">
+  <title>Product Demo | MeritX</title>
+  <link rel="canonical" href="https://meritx.us/demo/">
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/demo/styles.css">
+  <script src="/demo/sample.js" defer></script>
+</head>
+<body class="product-demo">
+  <header class="demo-header">
+    <a href="/" class="logo">MeritX</a>
+    <a href="/#contact">Request a private trial</a>
+  </header>
+  <main class="demo-main">
+    <section aria-labelledby="demo-title">
+      <h1 id="demo-title">From document request<br>to attorney review</h1>
+      <p class="demo-intro">Follow one sample immigration case from HR intake through employee upload and attorney review. Each handoff shows who needs to act next.</p>
+      <a class="demo-skip" href="#sample-case">Skip to the interactive sample case &darr;</a>
+      <video class="demo-video" controls playsinline preload="none" poster="/demo/workflow-poster.jpg"
+        aria-label="MeritX workflow walkthrough with on-screen English captions">
+        <source src="/assets/meritx-workspace-demo.mp4" type="video/mp4">
+        <a href="/assets/meritx-workspace-demo.mp4">Download the 55-second walkthrough</a>
+      </video>
+      <details class="video-summary">
+        <summary>Video summary</summary>
+        <p>HR sends a case request. The attorney accepts it and invites the employee. The employee reviews consent and submits intake. The attorney requests an employment verification letter from the checklist. The employee uploads the letter directly to the request. Once accepted, the file links back to the original checklist item, and HR sees the updated case progress.</p>
+      </details>
+    </section>
+    <section class="sample" id="sample-case" aria-labelledby="sample-title">
+      <div class="sample-head">
+        <div>
+          <p class="sample-kicker">Interactive preview · Fictional case</p>
+          <h2 id="sample-title">Employment verification</h2>
+          <p>See how a missing checklist item becomes a request and how the accepted file returns to the same item.</p>
+        </div>
+        <span class="sample-id">DEMO-104</span>
+      </div>
+      <div class="sample-grid">
+        <article class="sample-card">
+          <p class="sample-kicker">Materials checklist</p>
+          <h3>Employment verification letter</h3>
+          <p id="sample-status" class="sample-status" data-state="missing">Missing file</p>
+          <p id="sample-file" hidden></p>
+        </article>
+        <article class="sample-card">
+          <p class="sample-kicker">Next action</p>
+          <h3 id="sample-owner">Attorney</h3>
+          <p id="sample-instruction">Send a request from the checklist item. MeritX brings the document name into the request.</p>
+          <div class="sample-actions">
+            <button class="btn btn-primary" type="button" id="sample-next" hidden>Request this document</button>
+            <button class="btn btn-secondary" type="button" id="sample-reset" hidden>Start over</button>
+          </div>
+        </article>
+      </div>
+      <p id="sample-announcement" class="demo-visually-hidden" role="status"></p>
+      <noscript>Enable JavaScript to step through the sample case. The video walkthrough is available above.</noscript>
+    </section>
+    <section class="demo-end" aria-labelledby="trial-title">
+      <h2 id="trial-title">Try it with your team</h2>
+      <p>Ask for an invitation to the workspace to try the HR, employee, and attorney views.</p>
+      <a class="btn btn-primary" href="/#contact">Request a private trial</a>
+    </section>
+  </main>
+</body>
+</html>
