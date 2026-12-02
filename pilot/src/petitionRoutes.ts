@@ -1,6 +1,6 @@
 import type { Router, Response } from 'express';
 import { allow, type AuthedRequest } from './auth';
-import { AiClient, fillTemplate, type AiAttachment } from './ai/provider';
+import { AiClient, AiProviderError, fillTemplate, type AiAttachment } from './ai/provider';
 import type { AiConfig } from './config';
 import { hasCurrentConsent, type ConsentDocument } from './consent';
 import type { PilotState, Store } from './store';
@@ -93,7 +93,10 @@ export function mountPetition(router: Router, storeFor: (res: Response) => Store
       audit(req, 'ai.petition.request', 'ok', ai.label + ':files=' + attachments.length);
       let result;
       try { result = await ai.generate({ system: prompts.system, prompt, attachments }); }
-      catch { audit(req, 'ai.petition.extract', 'error', ai.label); return res.status(502).json({ error: 'AI extraction failed' }); }
+      catch (error) {
+        audit(req, 'ai.petition.extract', 'error', ai.label);
+        return res.status(502).json({ error: error instanceof AiProviderError ? `AI provider error (${error.status})` : 'AI extraction failed' });
+      }
       audit(req, 'ai.petition.extract', 'ok', result.provider + ':' + result.model);
       if (fingerprint(state) !== sourceDigest(store)) return res.status(409).json({ error: 'Matter changed during extraction. Try again.' });
       let data;
