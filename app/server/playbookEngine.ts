@@ -146,7 +146,7 @@ export async function runPlaybookAnalysis(
   }
 
   const model = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash"
+    model: "gemini-3.5-flash-lite"
   });
 
   let caseType = providedCaseType;
@@ -166,7 +166,7 @@ Transcript: ${recordText.substring(0, 1500)}`;
   const playbook = loadPlaybook(caseType);
 
   const jsonModel = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash-lite",
     generationConfig: {
       responseMimeType: "application/json"
     }
@@ -461,7 +461,7 @@ You must return a valid JSON object matching the following structure:
     try {
       console.log('Initiating Stage 2: Cover Letter Drafting...');
       const textModel = genAI!.getGenerativeModel({
-        model: "gemini-2.5-flash"
+        model: "gemini-3.5-flash-lite"
       });
       const draftPrompt = `You are an expert immigration attorney. Draft the Attorney Cover Letter in Markdown format using the provided template and extracted facts.
 

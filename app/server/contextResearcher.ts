@@ -6,7 +6,7 @@ export async function researchEntity(
   genAI: GoogleGenerativeAI
 ): Promise<string | null> {
   const model = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash",
+    model: "gemini-3.5-flash-lite",
     tools: [{ googleSearch: {} }] as any
   });
 

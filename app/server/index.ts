@@ -397,7 +397,7 @@ async function refineDiarizationWithGemini(transcript: any) {
 
     try {
         console.log("Running Diarization Refinement with Gemini Pro...");
-        const refineModel = genAI.getGenerativeModel({ model: "gemini-2.5-pro" });
+        const refineModel = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
         
         const simplified = transcript.utterances.map((u: any, i: number) => ({
             u_idx: i,
@@ -500,7 +500,7 @@ ${JSON.stringify(simplified)}
 }
 
 async function summarizeConsultation(transcriptText: string) {
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
     const prompt = `You are a legal assistant summarizing a client consultation for a law firm.
       
 Please provide a structured summary in Markdown including:
@@ -663,7 +663,7 @@ app.post('/api/summarize', async (req, res) => {
     const { text } = req.body;
     if (!text) return res.status(400).json({ error: 'Text required' });
     try {
-        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+        const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
         const result = await model.generateContent(`Summarize this legal consultation in Markdown:\n${text}`);
         const summary = result.response.text();
         const newRecord = { id: `rec_${Date.now()}`, timestamp: new Date().toISOString(), transcript: { text }, summary };
@@ -819,7 +819,7 @@ Generate a JSON object containing:
 Return ONLY raw JSON object. Do not include markdown code blocks.`;
 
             console.log("[Create Playbook AI] Calling Gemini 2.5 Flash...");
-            const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash', systemInstruction });
+            const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite', systemInstruction });
             const result = await model.generateContent(`User Request: ${prompt}\n\nReference Structure:\n${JSON.stringify({ case_type: 'EB-1A', evidence_map: baseData.evidence_map, escalation_flags: baseData.escalation_flags }, null, 2)}`);
             
             console.log("[Create Playbook AI] Gemini responded successfully.");
@@ -861,7 +861,7 @@ Generate a JSON object with:
 
 Return ONLY valid raw JSON object. Do not include markdown code blocks.`;
 
-        const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash', systemInstruction });
+        const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite', systemInstruction });
         const result = await model.generateContent(`Playbook Title: ${playbook.metadata?.title || playbook.playbook_id}\nPlaybook Subset: ${JSON.stringify({ evidence_map: playbook.evidence_map, escalation_flags: playbook.escalation_flags, cover_letter_template: playbook.cover_letter_template?.slice(0, 500) })}\n\nClient Facts: ${JSON.stringify(sampleFacts)}`);
         const rawText = result.response.text();
         const cleanJson = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -898,7 +898,7 @@ Do not include markdown code blocks, just the raw JSON object string.`;
         };
 
         console.log("[Copilot] Calling Gemini 2.5 Flash...");
-        const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash', systemInstruction });
+        const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite', systemInstruction });
         const result = await model.generateContent(`User Request: ${prompt}\n\nCurrent Playbook Subset:\n${JSON.stringify(slimContext, null, 2)}`);
         
         console.log("[Copilot] Gemini responded.");
@@ -946,7 +946,7 @@ Translate attorney feedback into JSON updates for:
 - 'required_facts': intake facts
 Return JSON: { "summary": "1 sentence explanation", "suggested_changes": { modified keys only } }`;
 
-        const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash', systemInstruction, generationConfig: { responseMimeType: "application/json" } });
+        const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite', systemInstruction, generationConfig: { responseMimeType: "application/json" } });
         const slimContext = {
             playbook_id: currentPlaybook.playbook_id,
             case_type: currentPlaybook.case_type,
@@ -2412,7 +2412,7 @@ async function classifyDocumentsWithGemini(
 ): Promise<FileClassification[]> {
     if (files.length === 0) return [];
 
-    const classifyModel = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+    const classifyModel = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
 
     const prompt = `You are an expert legal document classifier. 
 Examine the attached document files (images/PDFs) AND their original filenames to identify the precise legal document category and a standardized short filename for each.
@@ -2471,7 +2471,7 @@ async function classifyAudioWithTranscript(
 ): Promise<FileClassification[]> {
     if (audioItems.length === 0) return [];
 
-    const classifyModel = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+    const classifyModel = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
 
     const itemsJson = audioItems.map((a, i) =>
         `${i + 1}. Filename: "${a.originalname}"\nTranscript (excerpt):\n${a.transcriptText.substring(0, 2500)}`
@@ -2584,7 +2584,7 @@ app.post('/api/intake/process', upload.array('files'), async (req, res) => {
             return res.status(400).json({ error: 'All uploaded files are exact duplicates of existing materials in this matter.' });
         }
 
-        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+        const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
 
         const imagePdfFiles = validFiles.filter(f => !f.mimetype.startsWith('audio/'));
         const audioFiles = validFiles.filter(f => f.mimetype.startsWith('audio/'));
@@ -2869,7 +2869,7 @@ app.post('/api/intake/regenerate', async (req, res) => {
         }
 
         const existingRecord = records[recordIndex];
-        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+        const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
 
         // Gather all existing media parts
         const parts = [];
@@ -2980,7 +2980,7 @@ app.post('/api/intake/refine-inline', async (req, res) => {
 
         const docTypeLabel = targetField === 'coverLetter' ? 'Attorney Petition Letter' : 'Matter Collection Summary';
 
-        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+        const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
 
         const prompt = `You are an expert legal intake specialist. Below is the CURRENT full Markdown text of a "${docTypeLabel}".
         
